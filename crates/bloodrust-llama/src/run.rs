@@ -53,7 +53,7 @@ pub fn run(path: &Path, opts: &RunOptions) -> io::Result<()> {
 }
 
 fn io_err(e: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::Other, e.to_string())
+    io::Error::other(e.to_string())
 }
 
 pub fn print_generation(
