@@ -34,7 +34,7 @@ fn tinyllama_like_spm() -> GgufBuilder {
         &mut types,
         259,
         format!("{sp}"),
-        -5.0,
+        -2.0,
     );
     place(
         &mut tokens,
@@ -42,23 +42,74 @@ fn tinyllama_like_spm() -> GgufBuilder {
         &mut types,
         1678,
         format!("{sp}{sp}"),
-        -4.5,
+        -3.0,
     );
     place(
         &mut tokens,
         &mut scores,
         &mut types,
-        25369,
-        format!("{sp}{sp}leading"),
-        -1.0,
+        268,
+        format!("{sp}{sp}{sp}"),
+        -2.75,
+    );
+    fn add_spm_prefixes(
+        tokens: &mut Vec<String>,
+        scores: &mut Vec<f32>,
+        types: &mut Vec<i32>,
+        sp: char,
+        word: &str,
+        final_id: Option<usize>,
+        final_score: f32,
+    ) {
+        for i in 1..=word.chars().count() {
+            let piece: String = std::iter::once(sp).chain(word.chars().take(i)).collect();
+            let score = if i == word.chars().count() {
+                final_score
+            } else {
+                -8.0 + (i - 1) as f32 * 0.4
+            };
+            if let Some(id) = final_id.filter(|_| i == word.chars().count()) {
+                if tokens.len() <= id {
+                    tokens.resize(id + 1, "<pad>".to_string());
+                    scores.resize(id + 1, -10.0);
+                    types.resize(id + 1, 1);
+                }
+                tokens[id] = piece;
+                scores[id] = score;
+                types[id] = 1;
+            } else {
+                tokens.push(piece);
+                scores.push(score);
+                types.push(1);
+            }
+        }
+    }
+
+    add_spm_prefixes(
+        &mut tokens,
+        &mut scores,
+        &mut types,
+        sp,
+        "leading",
+        Some(25369),
+        0.0,
+    );
+    add_spm_prefixes(
+        &mut tokens,
+        &mut scores,
+        &mut types,
+        sp,
+        "spaces",
+        Some(8162),
+        0.0,
     );
     place(
         &mut tokens,
         &mut scores,
         &mut types,
-        8162,
-        format!("{sp}spaces"),
-        -1.0,
+        3681,
+        format!("{sp}Paris"),
+        -0.5,
     );
 
     for b in 0_u8..=255 {
@@ -96,7 +147,7 @@ fn tinyllama_like_spm() -> GgufBuilder {
         .meta("tokenizer.ggml.add_space_prefix", MetadataValue::Bool(true))
         .meta(
             "tokenizer.ggml.metaspace_prepend_scheme",
-            MetadataValue::String("first".to_string()),
+            MetadataValue::String("never".to_string()),
         )
 }
 
@@ -105,9 +156,24 @@ fn spm_leading_spaces_matches_llama_cpp() {
     let bytes = tinyllama_like_spm().build();
     let model = GgufFile::from_bytes(&bytes).unwrap();
     let tok = Tokenizer::from_gguf_view(&model).unwrap();
-    let ids = tok.encode("  leading spaces", false).unwrap();
-    assert_ne!(
-        ids[0], 259,
-        "regression: llama.cpp uses merged ▁▁ (id 1678), not a lone ▁ token"
+    assert_eq!(
+        tok.encode(" leading spaces", false).unwrap(),
+        vec![259, 25369, 8162]
     );
+    assert_eq!(
+        tok.encode("  leading spaces", false).unwrap(),
+        vec![1678, 25369, 8162]
+    );
+    assert_eq!(
+        tok.encode("   leading spaces", false).unwrap(),
+        vec![268, 25369, 8162]
+    );
+}
+
+#[test]
+fn spm_decode_preserves_token_leading_space() {
+    let bytes = tinyllama_like_spm().build();
+    let model = GgufFile::from_bytes(&bytes).unwrap();
+    let tok = Tokenizer::from_gguf_view(&model).unwrap();
+    assert_eq!(tok.decode(&[3681]).unwrap(), " Paris");
 }

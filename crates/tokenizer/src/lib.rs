@@ -6,6 +6,7 @@
 mod bpe;
 mod byte_encoding;
 mod error;
+mod qwen2_pretokenize;
 mod spm;
 mod vocab;
 
@@ -15,7 +16,7 @@ mod tests;
 pub use error::{Result, TokenizerError};
 pub use vocab::{TokenData, TokenizerConfig, TokenizerKind};
 
-use byte_encoding::{decode_gpt2_bytes, parse_byte_hex_token, unescape_whitespace, ESCAPE_SPACE};
+use byte_encoding::{decode_gpt2_bytes, parse_byte_hex_token, unescape_whitespace};
 use gguf::{GgufFile, GgufFileView, MetadataMap};
 use vocab::TokenType;
 
@@ -66,7 +67,6 @@ impl Tokenizer {
     /// Decode token ids to UTF-8 text (control tokens are omitted).
     pub fn decode(&self, ids: &[u32]) -> Result<String> {
         let mut out = Vec::new();
-        let mut strip_leading_space = self.config.add_space_prefix;
         for &id in ids {
             let Some(entry) = self.config.tokens.get(id as usize) else {
                 return Err(TokenizerError::InvalidTokenId(id));
@@ -80,15 +80,11 @@ impl Tokenizer {
                         &self.config.gpt2_char_to_byte,
                     )?;
                     out.push(byte);
-                    strip_leading_space = false;
                 }
                 TokenType::Normal | TokenType::UserDefined => {
                     let mut piece = entry.text.clone();
                     match &self.config.kind {
                         TokenizerKind::Spm => {
-                            if strip_leading_space && piece.starts_with(ESCAPE_SPACE) {
-                                piece = piece.trim_start_matches(ESCAPE_SPACE).to_string();
-                            }
                             unescape_whitespace(&mut piece);
                             out.extend_from_slice(piece.as_bytes());
                         }
@@ -104,7 +100,6 @@ impl Tokenizer {
                             }
                         }
                     }
-                    strip_leading_space = false;
                 }
                 TokenType::Unused => {}
             }

@@ -157,7 +157,7 @@ impl TokenizerConfig {
                 "always" => MetaspacePrependScheme::Always,
                 _ => MetaspacePrependScheme::First,
             })
-            .unwrap_or(MetaspacePrependScheme::First);
+            .unwrap_or(MetaspacePrependScheme::Never);
 
         let (byte_to_gpt2, gpt2_char_to_byte) = gpt2_byte_maps();
 

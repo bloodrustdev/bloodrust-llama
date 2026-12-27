@@ -11,6 +11,7 @@ rust-version.workspace = true
 [dependencies]
 gguf = { path = "../gguf" }
 regex = { version = "1.10.6", features = ["unicode-perl"] }
+fancy-regex = "0.14.0"
 thiserror = "2"
 
 [dev-dependencies]

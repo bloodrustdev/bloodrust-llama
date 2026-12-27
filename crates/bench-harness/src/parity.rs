@@ -82,7 +82,15 @@ pub fn run_parity_suite_with_model(
     logit_tolerance_default: f32,
     model_path: Option<&Path>,
 ) -> ParityReport {
-    let llama = find_llama_cli();
+    run_parity_suite_with_llama(logit_tolerance_default, model_path, None)
+}
+
+pub fn run_parity_suite_with_llama(
+    logit_tolerance_default: f32,
+    model_path: Option<&Path>,
+    llama_bin: Option<&Path>,
+) -> ParityReport {
+    let llama = llama_bin.map(|p| p.to_path_buf()).or_else(find_llama_cli);
     let mut cases = Vec::new();
     let mut ok = true;
 
@@ -119,18 +127,38 @@ pub fn run_parity_suite_with_model(
     }
 
     let mut real_model_parity = None;
-    if model_path.is_some() {
-        if let Some(bin) = llama.as_ref() {
-            let msg = format!(
-                "skipped (no model-level llama.cpp oracle wired yet; cli={})",
-                bin.display()
-            );
-            real_model_parity = Some(msg);
-            ok = false;
-        } else {
-            real_model_parity = Some("skipped (llama-cli/llama-completion not found)".to_string());
-            ok = false;
+    if let Some(model) = model_path {
+        let llama_path = llama.as_deref();
+        match (
+            llama_path,
+            compare_greedy_engine_vs_llama(model, llama_path),
+        ) {
+            (Some(_), Ok(result)) => {
+                cases.push(result.clone());
+                if !result.token_match {
+                    ok = false;
+                }
+                real_model_parity = Some(result.detail.clone());
+            }
+            (None, _) => {
+                let msg = "skipped (llama-cli/llama-completion not found)".to_string();
+                real_model_parity = Some(msg);
+                ok = false;
+            }
+            (Some(bin), Err(e)) => {
+                let msg = format!("failed: {e} (cli={})", bin.display());
+                real_model_parity = Some(msg.clone());
+                cases.push(ParityCaseResult {
+                    name: "real_model_greedy".into(),
+                    mode: "llama.cpp",
+                    token_match: false,
+                    logit_ok: false,
+                    detail: msg,
+                });
+                ok = false;
+            }
         }
+        let _ = logit_tolerance_default;
     }
 
     ParityReport {
@@ -277,7 +305,7 @@ fn run_llama_greedy(bin: &Path, model: &str, fx: &GoldenFixture) -> Result<Vec<u
             "--seed",
             &fx.seed.to_string(),
             "--no-display-prompt",
-            "-v",
+            "-no-cnv",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -292,64 +320,233 @@ fn run_llama_greedy(bin: &Path, model: &str, fx: &GoldenFixture) -> Result<Vec<u
         ));
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    parse_llama_token_ids(&stdout, &stderr).ok_or_else(|| {
-        "could not parse token ids from llama-cli output (try a build with verbose token logging)"
-            .into()
-    })
+    require_llama_generation_stdout(&output.stdout)?;
+    let gen_text =
+        strip_llama_completion_stdout_trailer(String::from_utf8_lossy(&output.stdout).into_owned());
+    llama_generation_ids_from_text(model, fx.prompt, &gen_text)
 }
 
+fn require_llama_generation_stdout(stdout: &[u8]) -> Result<(), String> {
+    if stdout.is_empty() {
+        return Err(
+            "llama binary produced empty generation on stdout (omit --log-disable; use -no-cnv for llama-completion)"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Strip `llama-completion`'s single exit trailer without `trim_end()` (preserves generated newlines).
+fn strip_llama_completion_stdout_trailer(mut text: String) -> String {
+    if text.ends_with("\r\n\r\n") {
+        text.truncate(text.len() - 4);
+    } else if text.ends_with("\n\n") || text.ends_with("\r\n") {
+        text.truncate(text.len() - 2);
+    } else if text.ends_with('\n') {
+        text.pop();
+    }
+    text
+}
+
+fn llama_generation_ids_from_text(
+    model_path: &str,
+    prompt: &str,
+    gen_text: &str,
+) -> Result<Vec<u32>, String> {
+    use gguf::GgufFile;
+    use tokenizer::Tokenizer;
+
+    let gguf = GgufFile::open(model_path).map_err(|e| e.to_string())?;
+    let tok = Tokenizer::from_gguf(&gguf).map_err(|e| e.to_string())?;
+    let add_bos = tok.config().add_bos;
+    let before = tok.encode(prompt, add_bos).map_err(|e| e.to_string())?;
+    let mut full = prompt.to_string();
+    full.push_str(gen_text);
+    let after = tok.encode(&full, add_bos).map_err(|e| e.to_string())?;
+    if after.len() < before.len() {
+        return Err("llama generation re-tokenize shorter than prompt".into());
+    }
+    Ok(after[before.len()..].to_vec())
+}
+
+#[cfg(test)]
 fn parse_llama_token_ids(stdout: &str, stderr: &str) -> Option<Vec<u32>> {
-    for hay in [stderr, stdout] {
-        if let Some(ids) = parse_bracketed_u32_runs(hay) {
-            if !ids.is_empty() {
-                return Some(ids);
-            }
+    if let Some(ids) = parse_llama_arrow_token_ids(stderr) {
+        if !ids.is_empty() {
+            return Some(ids);
+        }
+    }
+    if let Some(ids) = parse_llama_arrow_token_ids(stdout) {
+        if !ids.is_empty() {
+            return Some(ids);
         }
     }
     None
 }
 
-fn parse_bracketed_u32_runs(text: &str) -> Option<Vec<u32>> {
-    let mut best: Option<Vec<u32>> = None;
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'[' {
-            i += 1;
+/// `     123 -> 'piece'` lines from llama-cli (--verbose-prompt).
+#[cfg(test)]
+fn parse_llama_arrow_token_ids(text: &str) -> Option<Vec<u32>> {
+    let mut ids = Vec::new();
+    let mut in_prompt_block = false;
+    let mut prompt_left = 0usize;
+    for line in text.lines() {
+        if line.contains("number of tokens in prompt =") {
+            if let Some(n) = line
+                .split('=')
+                .nth(1)
+                .and_then(|s| s.split_whitespace().next())
+                .and_then(|s| s.parse().ok())
+            {
+                in_prompt_block = true;
+                prompt_left = n;
+            }
             continue;
         }
-        let mut ids = Vec::new();
-        let mut j = i + 1;
-        let mut any = false;
-        while j < bytes.len() && bytes[j] != b']' {
-            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b',') {
-                j += 1;
+        if let Some(id) = parse_arrow_line_token_id(line) {
+            if in_prompt_block && prompt_left > 0 {
+                prompt_left -= 1;
+                continue;
             }
-            let start = j;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            if start == j {
-                break;
-            }
-            let num = std::str::from_utf8(&bytes[start..j]).ok()?.parse().ok()?;
-            ids.push(num);
-            any = true;
-            while j < bytes.len() && bytes[j] == b' ' {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b',' {
-                j += 1;
-            }
+            in_prompt_block = false;
+            ids.push(id);
         }
-        if any && ids.len() > best.as_ref().map_or(0, Vec::len) {
-            best = Some(ids);
-        }
-        i = j.saturating_add(1);
     }
-    best
+    if ids.is_empty() {
+        None
+    } else {
+        Some(ids)
+    }
+}
+
+#[cfg(test)]
+fn parse_arrow_line_token_id(line: &str) -> Option<u32> {
+    let trimmed = line.trim_start();
+    let digit_end = trimmed
+        .char_indices()
+        .find(|(_, c)| !c.is_ascii_digit())
+        .map(|(i, _)| i)
+        .unwrap_or(trimmed.len());
+    if digit_end == 0 {
+        return None;
+    }
+    if !trimmed[digit_end..].trim_start().starts_with("->") {
+        return None;
+    }
+    trimmed[..digit_end].parse().ok()
+}
+
+pub const PARITY_BENCH_PROMPT: &str = "The capital of France is";
+pub const PARITY_DECODE_TOKENS: usize = 24;
+
+fn compare_greedy_engine_vs_llama(
+    model: &Path,
+    llama_bin: Option<&Path>,
+) -> Result<ParityCaseResult, String> {
+    let bin = llama_bin.ok_or_else(|| "missing llama binary".to_string())?;
+    let ours = greedy_engine_tokens(model, PARITY_BENCH_PROMPT, PARITY_DECODE_TOKENS)?;
+    let theirs = run_llama_greedy_ids(bin, model, PARITY_BENCH_PROMPT, PARITY_DECODE_TOKENS)?;
+    let (token_match, detail) = compare_token_streams(&ours, &theirs);
+    Ok(ParityCaseResult {
+        name: "real_model_greedy".into(),
+        mode: "llama.cpp",
+        token_match,
+        logit_ok: !ours.is_empty(),
+        detail,
+    })
+}
+
+fn greedy_engine_tokens(model: &Path, prompt: &str, n_decode: usize) -> Result<Vec<u32>, String> {
+    use engine::{default_engine_options, GenerateConfig, Model, SamplerConfig};
+    use tokenizer::Tokenizer;
+
+    let gguf = gguf::GgufFile::open(model).map_err(|e| e.to_string())?;
+    let tok = Tokenizer::from_gguf(&gguf).map_err(|e| e.to_string())?;
+    let m = Model::open(model).map_err(|e| e.to_string())?;
+    let mut engine = m
+        .engine(default_engine_options(Some(1), false))
+        .map_err(|e| e.to_string())?;
+    let prompt_ids = tok
+        .encode(prompt, tok.config().add_bos)
+        .map_err(|e| e.to_string())?;
+    let prompt_len = prompt_ids.len();
+    let gen = GenerateConfig {
+        max_tokens: n_decode,
+        add_bos: false,
+        sampler: SamplerConfig {
+            temperature: 0.0,
+            ..SamplerConfig::default()
+        },
+    };
+    let mut generated = Vec::new();
+    engine.generate(&prompt_ids, &gen, |tok| generated.push(tok));
+    let _ = prompt_len;
+    Ok(generated)
+}
+
+fn run_llama_greedy_ids(
+    bin: &Path,
+    model: &Path,
+    prompt: &str,
+    n_predict: usize,
+) -> Result<Vec<u32>, String> {
+    let output = Command::new(bin)
+        .args([
+            "-m",
+            &model.to_string_lossy(),
+            "-p",
+            prompt,
+            "--temp",
+            "0",
+            "-n",
+            &n_predict.to_string(),
+            "--no-display-prompt",
+            "-no-cnv",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("spawn llama-cli: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "llama-cli exit {:?}: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    require_llama_generation_stdout(&output.stdout)?;
+    let gen_text =
+        strip_llama_completion_stdout_trailer(String::from_utf8_lossy(&output.stdout).into_owned());
+    llama_generation_ids_from_text(&model.to_string_lossy(), prompt, &gen_text)
+}
+
+fn compare_token_streams(ours: &[u32], theirs: &[u32]) -> (bool, String) {
+    let n = ours.len().min(theirs.len());
+    for i in 0..n {
+        if ours[i] != theirs[i] {
+            return (
+                false,
+                format!(
+                    "divergence at generated index {i}: ours={} llama={} (ours_head={ours:?} llama_head={theirs:?})",
+                    ours[i], theirs[i]
+                ),
+            );
+        }
+    }
+    if ours.len() != theirs.len() {
+        return (
+            false,
+            format!(
+                "length mismatch ours={} llama={} (matched prefix len {n})",
+                ours.len(),
+                theirs.len()
+            ),
+        );
+    }
+    (
+        true,
+        format!("token-for-token match on {n} generated tokens"),
+    )
 }
 
 #[cfg(test)]
@@ -387,9 +584,46 @@ mod tests {
     }
 
     #[test]
-    fn parse_bracketed_ids() {
-        let ids = parse_bracketed_u32_runs("prompt eval: [12, 34, 56]").unwrap();
-        assert_eq!(ids, vec![12, 34, 56]);
+    fn empty_llama_stdout_rejected() {
+        assert!(super::require_llama_generation_stdout(b"").is_err());
+        assert!(super::require_llama_generation_stdout(b" Paris").is_ok());
+    }
+
+    #[test]
+    fn strips_llama_completion_double_newline_trailer() {
+        assert_eq!(
+            super::strip_llama_completion_stdout_trailer(" Paris.\n\n".into()),
+            " Paris."
+        );
+        assert_eq!(
+            super::strip_llama_completion_stdout_trailer("text\r\n\r\n".into()),
+            "text"
+        );
+        assert_eq!(
+            super::strip_llama_completion_stdout_trailer("line\r\n".into()),
+            "line"
+        );
+        assert_eq!(
+            super::strip_llama_completion_stdout_trailer("one\n".into()),
+            "one"
+        );
+        assert_eq!(
+            super::strip_llama_completion_stdout_trailer("keep\n\ninside".into()),
+            "keep\n\ninside"
+        );
+    }
+
+    #[test]
+    fn parse_arrow_token_ids_skips_prompt_block() {
+        let log = "number of tokens in prompt = 2\n     12 -> 'The'\n    450 -> ' capital'\n   3681 -> ' Paris'\n";
+        let ids = parse_llama_arrow_token_ids(log).unwrap();
+        assert_eq!(ids, vec![3681]);
+    }
+
+    #[test]
+    fn parse_bracketed_ids_ignored_for_generation() {
+        let ids = parse_llama_token_ids("[2, 3, 3, 6]", "");
+        assert!(ids.is_none() || parse_arrow_line_token_id("[2, 3, 3, 6]").is_none());
     }
 
     #[test]

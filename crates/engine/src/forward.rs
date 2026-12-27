@@ -105,6 +105,7 @@ impl<'a> InferenceEngine<'a> {
             &self.pool,
             &self.weights.output,
             &self.scratch.xb,
+            &mut self.scratch.x_q8,
             &mut self.scratch.logits,
             threads,
         )?;
@@ -135,6 +136,7 @@ impl<'a> InferenceEngine<'a> {
             &self.pool,
             &layer.attn_q,
             &self.scratch.xb,
+            &mut self.scratch.x_q8,
             &mut self.scratch.q,
             threads,
         )?;
@@ -142,6 +144,7 @@ impl<'a> InferenceEngine<'a> {
             &self.pool,
             &layer.attn_k,
             &self.scratch.xb,
+            &mut self.scratch.x_q8,
             &mut self.scratch.k,
             threads,
         )?;
@@ -149,6 +152,7 @@ impl<'a> InferenceEngine<'a> {
             &self.pool,
             &layer.attn_v,
             &self.scratch.xb,
+            &mut self.scratch.x_q8,
             &mut self.scratch.v,
             threads,
         )?;
@@ -227,6 +231,7 @@ impl<'a> InferenceEngine<'a> {
             &self.pool,
             &layer.attn_output,
             &self.scratch.attn,
+            &mut self.scratch.x_q8,
             &mut self.scratch.xb2,
             threads,
         )?;
@@ -248,6 +253,7 @@ impl<'a> InferenceEngine<'a> {
             &self.pool,
             &layer.ffn_gate,
             &self.scratch.xb,
+            &mut self.scratch.x_q8,
             &mut self.scratch.gate,
             threads,
         )?;
@@ -255,6 +261,7 @@ impl<'a> InferenceEngine<'a> {
             &self.pool,
             &layer.ffn_up,
             &self.scratch.xb,
+            &mut self.scratch.x_q8,
             &mut self.scratch.up,
             threads,
         )?;
@@ -263,6 +270,7 @@ impl<'a> InferenceEngine<'a> {
             &self.pool,
             &layer.ffn_down,
             &self.scratch.gate,
+            &mut self.scratch.x_q8,
             &mut self.scratch.xb2,
             threads,
         )?;

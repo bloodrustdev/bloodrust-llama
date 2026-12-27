@@ -49,15 +49,6 @@ static GPT2_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:'s|'t|'re|'ve|'m|'ll|'d)|\S+|\s+").expect("gpt2 pretokenizer regex")
 });
 
-static QWEN2_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
-    // Same as llama.cpp `LLAMA_VOCAB_PRE_TYPE_QWEN2` except the negative lookahead
-    // (`\s+(?!\S)`), which the Rust `regex` crate does not implement; `\s+` matches.
-    Regex::new(
-        r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+",
-    )
-    .expect("qwen2 pretokenizer regex")
-});
-
 static NEWLINE_SPLIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[^\n]+|[\n]+").expect("newline pretokenizer regex"));
 
@@ -84,13 +75,14 @@ pub fn encode_bpe(config: &TokenizerConfig, text: &str) -> Result<Vec<u32>> {
     let mut out = Vec::new();
 
     for word in words {
-        if ignore_merges {
-            if let Some(id) = config.lookup(&word) {
-                out.push(id);
-                continue;
-            }
+        if let Some(id) = config.lookup(&word) {
+            out.push(id);
+            continue;
         }
-
+        if ignore_merges {
+            out.extend(bpe_merge_word(&word, config, &merge_ranks, byte_encode)?);
+            continue;
+        }
         out.extend(bpe_merge_word(&word, config, &merge_ranks, byte_encode)?);
     }
     Ok(out)
@@ -111,9 +103,24 @@ fn pretokenize_words(
             .map(|m| m.as_str().to_string())
             .collect();
     }
+    if matches!(pretokenizer, BpePretokenizer::Qwen2) {
+        return crate::qwen2_pretokenize::split_qwen2(text)
+            .into_iter()
+            .map(|piece| {
+                if byte_encode {
+                    piece
+                        .bytes()
+                        .filter_map(|b| byte_to_char.get(&b).copied())
+                        .collect()
+                } else {
+                    piece
+                }
+            })
+            .collect();
+    }
     let regex = match pretokenizer {
-        BpePretokenizer::Qwen2 => &*QWEN2_SPLIT,
         BpePretokenizer::Gpt2 | BpePretokenizer::NewlineEscaped => &*GPT2_SPLIT,
+        BpePretokenizer::Qwen2 => unreachable!(),
     };
     regex
         .find_iter(text)

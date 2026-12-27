@@ -3,9 +3,10 @@
 use gguf::GgmlType;
 use kernels::blocks::{BlockQ4_0, BlockQ4_K, BlockQ6_K, BlockQ8_0, QK4_0, QK8_0, QK_K};
 use kernels::dispatch::{
-    matvec_bf16, matvec_f16, matvec_f32, vec_dot_q4_0_f32, vec_dot_q4_k_f32, vec_dot_q6_k_f32,
-    vec_dot_q8_0_f32,
+    matvec_bf16, matvec_f16, matvec_f32, vec_dot_q4_0_f32, vec_dot_q4_0_q8_0, vec_dot_q4_k_f32,
+    vec_dot_q6_k_f32, vec_dot_q8_0_f32,
 };
+use kernels::quantize::quantize_row_q8_0;
 
 use crate::error::{EngineError, Result};
 use crate::thread_pool::MatvecThreadPool;
@@ -15,6 +16,7 @@ pub fn matvec_parallel(
     pool: &MatvecThreadPool,
     matrix: &WeightMatrix<'_>,
     x: &[f32],
+    x_q8: &mut [BlockQ8_0],
     out: &mut [f32],
     threads: usize,
 ) -> Result<()> {
@@ -28,7 +30,16 @@ pub fn matvec_parallel(
             "matvec: output length does not match matrix rows",
         ));
     }
-    pool.parallel_matvec(matrix, x, out, matrix.nrows, threads);
+    if matrix.ty == GgmlType::Q4_0 {
+        let nblocks = matrix.ncols / QK4_0;
+        if x_q8.len() < nblocks {
+            return Err(EngineError::InvalidConfig("matvec: x_q8 scratch too small"));
+        }
+        quantize_row_q8_0(x, &mut x_q8[..nblocks]);
+        pool.parallel_matvec_q4_q8(matrix, &x_q8[..nblocks], out, matrix.nrows, threads);
+    } else {
+        pool.parallel_matvec(matrix, x, out, matrix.nrows, threads);
+    }
     Ok(())
 }
 
@@ -239,6 +250,33 @@ fn dot_row_q4_0(blocks: &[BlockQ4_0], x: &[f32]) -> f32 {
     for (i, b) in blocks.iter().enumerate() {
         let off = i * QK4_0;
         acc += vec_dot_q4_0_f32(b, &x[off..off + QK4_0]);
+    }
+    acc
+}
+
+impl WeightMatrix<'_> {
+    pub fn matvec_rows_q4_q8(
+        &self,
+        x_q8: &[BlockQ8_0],
+        row_start: usize,
+        row_end: usize,
+        out: &mut [f32],
+    ) {
+        debug_assert_eq!(self.ty, GgmlType::Q4_0);
+        let blocks_per_row = self.ncols / QK4_0;
+        debug_assert_eq!(x_q8.len(), blocks_per_row);
+        let blocks = bytes_as_blocks_q4_0(self.data);
+        for (local, r) in (row_start..row_end).enumerate() {
+            let row_blocks = &blocks[r * blocks_per_row..(r + 1) * blocks_per_row];
+            out[local] = dot_row_q4_0_q8(row_blocks, x_q8);
+        }
+    }
+}
+
+fn dot_row_q4_0_q8(blocks: &[BlockQ4_0], x_q8: &[BlockQ8_0]) -> f32 {
+    let mut acc = 0.0_f32;
+    for (b, xb) in blocks.iter().zip(x_q8) {
+        acc += vec_dot_q4_0_q8_0(b, xb);
     }
     acc
 }

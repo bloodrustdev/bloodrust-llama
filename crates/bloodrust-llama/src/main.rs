@@ -105,6 +105,7 @@ fn run_bench_command(args: &[String]) -> ExitCode {
     let mut parity_only = false;
     let mut verify_honesty = false;
     let mut model_path: Option<PathBuf> = None;
+    let mut llama_bin: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -116,6 +117,14 @@ fn run_bench_command(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 };
                 model_path = Some(PathBuf::from(path));
+            }
+            "--llama-bin" => {
+                i += 1;
+                let Some(path) = args.get(i) else {
+                    eprintln!("bench: --llama-bin requires a path");
+                    return ExitCode::from(2);
+                };
+                llama_bin = Some(PathBuf::from(path));
             }
             "--binary" => {
                 i += 1;
@@ -213,6 +222,7 @@ fn run_bench_command(args: &[String]) -> ExitCode {
         warmup,
         logit_tolerance: 1e-5,
         model_path,
+        llama_bin,
     };
     let report = run_bench(&config);
 

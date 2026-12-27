@@ -91,11 +91,11 @@ fn spm_encode_decode_roundtrip() {
 
     let ids = tok.encode("hello", false).expect("encode");
     assert_eq!(ids, vec![hello_id]);
-    assert_eq!(tok.decode(&ids).expect("decode"), "hello");
+    assert_eq!(tok.decode(&ids).expect("decode"), " hello");
 
     let ids = tok.encode("world", false).expect("encode");
     assert_eq!(ids, vec![world_id]);
-    assert_eq!(tok.decode(&ids).expect("decode"), "world");
+    assert_eq!(tok.decode(&ids).expect("decode"), " world");
 }
 
 #[test]

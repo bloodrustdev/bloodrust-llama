@@ -48,7 +48,7 @@ pub fn f16_to_f32(h: u16) -> f32 {
                 f <<= 1;
                 e -= 1;
             }
-            let exp32 = ((127 - 15 + e + 1) as u32) << 23;
+            let exp32 = ((127 - 15 + e + 2) as u32) << 23;
             let mant = (f & 0x3ff) << 13;
             sign | exp32 | mant
         }
@@ -85,5 +85,17 @@ mod tests {
             let err = (f16_to_f32(f32_to_f16(x)) - x).abs();
             assert!(err <= x.abs() * 0.01 + 1e-6, "e={e} err={err}");
         }
+    }
+
+    #[test]
+    fn f16_subnormals_match_ieee754_f32() {
+        let two_pow_24 = f32::from_bits(0x3380_0000);
+        assert!((f16_to_f32(0x0001) - two_pow_24).abs() < 1e-40);
+        let two_pow_15 = f32::from_bits(0x3800_0000);
+        assert!((f16_to_f32(0x0200) - two_pow_15).abs() < 1e-12);
+        let max_sub = f32::from_bits(0x387f_c000);
+        assert!((f16_to_f32(0x03ff) - max_sub).abs() < 1e-6);
+        let neg = f32::from_bits(0xb380_0000);
+        assert!((f16_to_f32(0x8001) - neg).abs() < 1e-40);
     }
 }

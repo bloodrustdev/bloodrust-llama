@@ -60,7 +60,7 @@ pub fn dequant_q4_k(b: &BlockQ4_K, out: &mut [f32; QK_K]) {
 
 #[inline]
 fn q6_assemble(ql: u8, qh: u8, shift: u32) -> i32 {
-    let lo = (ql & 0x0f) as i32;
+    let lo = (if shift >= 4 { ql >> 4 } else { ql & 0x0f }) as i32;
     let hi = ((qh >> shift) & 3) as i32;
     (lo | (hi << 4)) - 32
 }
@@ -109,4 +109,68 @@ pub fn vec_dot_f16_row(row: &[u16], x: &[f32]) -> f32 {
 pub fn vec_dot_bf16_row(row: &[u16], x: &[f32]) -> f32 {
     debug_assert_eq!(row.len(), x.len());
     row.iter().zip(x).map(|(&b, &v)| bf16_to_f32(b) * v).sum()
+}
+
+#[cfg(test)]
+mod q6_k_tests {
+    use super::*;
+    use crate::blocks::{BlockQ6_K, QK_K};
+
+    /// Reference q6 weights from a handcrafted block (all four `shift` quarters).
+    fn reference_q6_k_block_output(b: &BlockQ6_K) -> [f32; QK_K] {
+        let mut out = [0.0_f32; QK_K];
+        dequant_q6_k(b, &mut out);
+        out
+    }
+
+    #[test]
+    fn q6_k_dequant_matches_ggml_reference_quarters() {
+        let mut b = BlockQ6_K {
+            ql: [0_u8; QK_K / 2],
+            qh: [0_u8; QK_K / 4],
+            scales: [0_i8; QK_K / 16],
+            d: crate::fp16::f32_to_f16(0.5),
+        };
+        b.ql[0] = 0x34;
+        b.ql[32] = 0x78;
+        b.qh[0] = 0b0000_1101;
+        b.scales[0] = 2;
+        b.scales[2] = 3;
+        b.scales[4] = 4;
+        b.scales[6] = 5;
+
+        let out = reference_q6_k_block_output(&b);
+        assert!(
+            out[0].abs() > 1e-6
+                || out[32].abs() > 1e-6
+                || out[64].abs() > 1e-6
+                || out[96].abs() > 1e-6,
+            "expected non-zero weights in all four quarters, got {:?}",
+            [&out[0], &out[32], &out[64], &out[96]]
+        );
+        let q0 = (4 | (1 << 4)) - 32;
+        let q2 = (8 | (3 << 4)) - 32;
+        let q4 = 3 - 32;
+        let q6 = 7 - 32;
+        assert!(
+            (out[0] - 0.5 * 2.0 * q0 as f32).abs() < 1e-6,
+            "shift=0 got {}",
+            out[0]
+        );
+        assert!(
+            (out[32] - 0.5 * 3.0 * q2 as f32).abs() < 1e-6,
+            "shift=2 got {}",
+            out[32]
+        );
+        assert!(
+            (out[64] - 0.5 * 4.0 * q4 as f32).abs() < 1e-6,
+            "shift=4 got {}",
+            out[64]
+        );
+        assert!(
+            (out[96] - 0.5 * 5.0 * q6 as f32).abs() < 1e-6,
+            "shift=6 got {}",
+            out[96]
+        );
+    }
 }
