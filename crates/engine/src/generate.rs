@@ -88,11 +88,20 @@ fn rate(n: usize, dt: Duration) -> f64 {
     n as f64 / s
 }
 
+/// Default matvec thread count: avoid using all logical CPUs on hybrid P+E parts
+/// (E-cores hurt lock-heavy pools); explicit `--threads` overrides.
+fn default_worker_threads() -> usize {
+    let n = std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(1);
+    if n > 16 {
+        16
+    } else {
+        n
+    }
+}
+
 pub fn default_engine_options(threads: Option<usize>, fp16_kv: bool) -> EngineOptions {
-    let threads = threads.unwrap_or_else(|| {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-    });
+    let threads = threads.unwrap_or_else(default_worker_threads);
     EngineOptions { threads, fp16_kv }
 }

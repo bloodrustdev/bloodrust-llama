@@ -15,11 +15,8 @@ pub struct EngineOptions {
 
 impl Default for EngineOptions {
     fn default() -> Self {
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1);
         Self {
-            threads,
+            threads: crate::generate::default_engine_options(None, false).threads,
             fp16_kv: false,
         }
     }
