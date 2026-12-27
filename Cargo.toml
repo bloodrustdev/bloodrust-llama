@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/bloodrust-llama"]
+members = ["crates/bloodrust-llama", "crates/gguf"]
 resolver = "2"
 
 [workspace.package]
