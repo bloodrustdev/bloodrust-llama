@@ -2,7 +2,10 @@
 
 mod info;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
+
+use bench_harness::{run_bench, run_parity_suite, verify_binary_honesty, BenchConfig};
 
 const USAGE: &str = "bloodrust-llama: extreme-performance LLM inference engine in bloodrust
 https://bloodrust.dev
@@ -14,8 +17,17 @@ COMMANDS:
     info <model.gguf>     Print GGUF metadata and tensor descriptors
     tokenize <text>       Tokenize text with the model's tokenizer
     generate              Generate tokens from a prompt
-    bench                 Run the benchmark harness
+    bench [OPTIONS]       Run benchmark and parity receipt harness
     help                  Print this help
+
+BENCH OPTIONS:
+    --binary <PATH>       Executable to measure (default: release binary or current exe)
+    --runs <N>            Timed iterations after warmup (default: 5)
+    --warmup <N>          Warmup iterations (default: 1)
+    --json                Print JSON receipt to stdout
+    --markdown            Print Markdown table to stdout
+    --parity-only         Run golden / llama.cpp parity checks only
+    --verify-honesty      Verify PIE and unwind tables, then exit
 ";
 
 fn main() -> ExitCode {
@@ -24,7 +36,10 @@ fn main() -> ExitCode {
         Some("info") => cmd_info(&mut args),
         Some("tokenize") => stub("tokenize"),
         Some("generate") => stub("generate"),
-        Some("bench") => stub("bench"),
+        Some("bench") => {
+            let rest: Vec<String> = args.collect();
+            run_bench_command(&rest)
+        }
         Some("help" | "--help" | "-h") | None => {
             print!("{USAGE}");
             ExitCode::SUCCESS
@@ -55,6 +70,151 @@ fn cmd_info(args: &mut impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
+fn run_bench_command(args: &[String]) -> ExitCode {
+    let mut binary: Option<PathBuf> = None;
+    let mut runs: usize = 5;
+    let mut warmup: usize = 1;
+    let mut print_json = false;
+    let mut print_md = false;
+    let mut parity_only = false;
+    let mut verify_honesty = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--binary" => {
+                i += 1;
+                let Some(path) = args.get(i) else {
+                    eprintln!("bench: --binary requires a path");
+                    return ExitCode::from(2);
+                };
+                binary = Some(PathBuf::from(path));
+            }
+            "--runs" => {
+                i += 1;
+                let Some(n) = args.get(i) else {
+                    eprintln!("bench: --runs requires a number");
+                    return ExitCode::from(2);
+                };
+                runs = match n.parse() {
+                    Ok(v) if v > 0 => v,
+                    _ => {
+                        eprintln!("bench: invalid --runs value: {n}");
+                        return ExitCode::from(2);
+                    }
+                };
+            }
+            "--warmup" => {
+                i += 1;
+                let Some(n) = args.get(i) else {
+                    eprintln!("bench: --warmup requires a number");
+                    return ExitCode::from(2);
+                };
+                warmup = match n.parse() {
+                    Ok(v) => v,
+                    _ => {
+                        eprintln!("bench: invalid --warmup value: {n}");
+                        return ExitCode::from(2);
+                    }
+                };
+            }
+            "--json" => print_json = true,
+            "--markdown" => print_md = true,
+            "--parity-only" => parity_only = true,
+            "--verify-honesty" => verify_honesty = true,
+            flag => {
+                eprintln!("bench: unknown flag: {flag}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    let executable = resolve_bench_binary(binary);
+
+    if verify_honesty {
+        let report = verify_binary_honesty(&executable);
+        println!(
+            "binary_honesty ok={} pie={} unwind={} format={}",
+            report.ok, report.pie, report.unwind_tables, report.format
+        );
+        for note in &report.notes {
+            eprintln!("note: {note}");
+        }
+        return if report.ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(5)
+        };
+    }
+
+    if parity_only {
+        let parity = run_parity_suite(1e-5);
+        println!(
+            "parity ok={} llama_cli={}",
+            parity.ok, parity.llama_cli_present
+        );
+        for case in &parity.cases {
+            println!(
+                "  {} [{}] tokens={} logits={}: {}",
+                case.name, case.mode, case.token_match, case.logit_ok, case.detail
+            );
+        }
+        return if parity.ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(4)
+        };
+    }
+
+    if !print_json && !print_md {
+        print_json = true;
+        print_md = true;
+    }
+
+    let config = BenchConfig {
+        executable: executable.clone(),
+        runs,
+        warmup,
+        logit_tolerance: 1e-5,
+    };
+    let report = run_bench(&config);
+
+    if print_json {
+        println!("{}", report.json);
+    }
+    if print_md {
+        if print_json {
+            println!();
+        }
+        print!("{}", report.markdown);
+    }
+
+    if !report.receipt.honesty.ok {
+        eprintln!("binary honesty check failed (PIE and unwind tables required)");
+        return ExitCode::from(5);
+    }
+    if !report.receipt.parity.ok {
+        eprintln!("parity suite failed");
+        return ExitCode::from(4);
+    }
+    ExitCode::SUCCESS
+}
+
+fn resolve_bench_binary(explicit: Option<PathBuf>) -> PathBuf {
+    if let Some(p) = explicit {
+        return p;
+    }
+    let release = PathBuf::from("target/release/bloodrust-llama");
+    if release.is_file() {
+        return release;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        return exe;
+    }
+    release
+}
+
 fn stub(name: &str) -> ExitCode {
     eprintln!("{name}: not implemented yet (Phase 1 scaffold)");
     ExitCode::from(3)
@@ -74,5 +234,11 @@ mod tests {
     #[test]
     fn usage_links_bloodrust_dev() {
         assert!(USAGE.contains("https://bloodrust.dev"));
+    }
+
+    #[test]
+    fn usage_documents_bench_flags() {
+        assert!(USAGE.contains("--parity-only"));
+        assert!(USAGE.contains("--verify-honesty"));
     }
 }
