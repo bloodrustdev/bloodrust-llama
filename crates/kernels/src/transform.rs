@@ -1,0 +1,229 @@
+//! Transformer math primitives (zero-allocation hot paths).
+
+/// RMSNorm: `out[i] = x[i] / rms * weight[i]`.
+pub fn rmsnorm(out: &mut [f32], x: &[f32], weight: &[f32], eps: f32) {
+    debug_assert_eq!(out.len(), x.len());
+    debug_assert_eq!(weight.len(), x.len());
+    let mut sum = 0.0_f32;
+    for &v in x {
+        sum += v * v;
+    }
+    let rms = (sum / x.len() as f32 + eps).sqrt();
+    let inv = 1.0 / rms;
+    for i in 0..x.len() {
+        out[i] = x[i] * inv * weight[i];
+    }
+}
+
+/// SiLU activation.
+#[inline]
+pub fn silu(x: f32) -> f32 {
+    x / (1.0 + (-x).exp())
+}
+
+/// SwiGLU in-place: `gate[i] = silu(gate[i]) * up[i]`.
+pub fn swiglu_inplace(gate: &mut [f32], up: &[f32]) {
+    debug_assert_eq!(gate.len(), up.len());
+    for (g, &u) in gate.iter_mut().zip(up) {
+        *g = silu(*g) * u;
+    }
+}
+
+/// Stable softmax in-place.
+pub fn softmax_inplace(x: &mut [f32]) {
+    if x.is_empty() {
+        return;
+    }
+    let max = x.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut sum = 0.0_f32;
+    for v in x.iter_mut() {
+        *v = (*v - max).exp();
+        sum += *v;
+    }
+    let inv = 1.0 / sum;
+    for v in x.iter_mut() {
+        *v *= inv;
+    }
+}
+
+#[inline]
+fn rope_freq(pos: usize, dim: usize, head_dim: usize, freq_base: f32) -> f32 {
+    let exponent = dim as f32 / head_dim as f32;
+    pos as f32 / freq_base.powf(exponent)
+}
+
+/// Rotary position embedding in-place on `q` and `k`.
+///
+/// `neox_style == false`: Llama interleaved pairs `(i, i + head_dim/2)`.
+/// `neox_style == true`: GPT-NeoX / Qwen split-half layout.
+#[allow(clippy::too_many_arguments)]
+pub fn rope_inplace(
+    q: &mut [f32],
+    k: &mut [f32],
+    pos: usize,
+    head_dim: usize,
+    n_heads: usize,
+    n_kv_heads: usize,
+    freq_base: f32,
+    neox_style: bool,
+) {
+    debug_assert_eq!(q.len(), n_heads * head_dim);
+    debug_assert_eq!(k.len(), n_kv_heads * head_dim);
+    apply_rope_buffer(q, pos, head_dim, n_heads, freq_base, neox_style);
+    apply_rope_buffer(k, pos, head_dim, n_kv_heads, freq_base, neox_style);
+}
+
+fn apply_rope_buffer(
+    buf: &mut [f32],
+    pos: usize,
+    head_dim: usize,
+    n_heads: usize,
+    freq_base: f32,
+    neox_style: bool,
+) {
+    let half = head_dim / 2;
+    for h in 0..n_heads {
+        let head = &mut buf[h * head_dim..(h + 1) * head_dim];
+        if neox_style {
+            for i in 0..half {
+                let theta = rope_freq(pos, 2 * i, head_dim, freq_base);
+                let (sin, cos) = theta.sin_cos();
+                let x0 = head[i];
+                let x1 = head[i + half];
+                head[i] = x0 * cos - x1 * sin;
+                head[i + half] = x0 * sin + x1 * cos;
+            }
+        } else {
+            for i in 0..half {
+                let theta = rope_freq(pos, 2 * i, head_dim, freq_base);
+                let (sin, cos) = theta.sin_cos();
+                let i0 = 2 * i;
+                let i1 = 2 * i + 1;
+                let x0 = head[i0];
+                let x1 = head[i1];
+                head[i0] = x0 * cos - x1 * sin;
+                head[i1] = x0 * sin + x1 * cos;
+            }
+        }
+    }
+}
+
+/// Single-token GQA decode attention step.
+///
+/// `q` has shape `[n_heads, head_dim]`. KV cache rows are `[seq_len, n_kv_heads, head_dim]`
+/// for positions `0..=pos` (inclusive). `attn_scratch` must hold at least `pos + 1` floats
+/// (reused per head; no heap allocation).
+#[allow(clippy::too_many_arguments)]
+pub fn grouped_query_attention_step(
+    out: &mut [f32],
+    q: &[f32],
+    k_cache: &[f32],
+    v_cache: &[f32],
+    pos: usize,
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    scale: f32,
+    attn_scratch: &mut [f32],
+) {
+    let seq_len = pos + 1;
+    debug_assert_eq!(q.len(), n_heads * head_dim);
+    debug_assert_eq!(out.len(), n_heads * head_dim);
+    debug_assert!(k_cache.len() >= seq_len * n_kv_heads * head_dim);
+    debug_assert_eq!(k_cache.len(), v_cache.len());
+    debug_assert!(attn_scratch.len() >= seq_len);
+    let n_rep = n_heads / n_kv_heads;
+    debug_assert_eq!(n_heads % n_kv_heads, 0);
+
+    let scores = &mut attn_scratch[..seq_len];
+    for h in 0..n_heads {
+        let kv_h = h / n_rep;
+        let q_head = &q[h * head_dim..(h + 1) * head_dim];
+        for (t, score) in scores.iter_mut().enumerate().take(seq_len) {
+            let k_off = (t * n_kv_heads + kv_h) * head_dim;
+            let k_vec = &k_cache[k_off..k_off + head_dim];
+            *score = scale * crate::dequant::vec_dot_f32(q_head, k_vec);
+        }
+        softmax_inplace(scores);
+        let out_head = &mut out[h * head_dim..(h + 1) * head_dim];
+        out_head.fill(0.0);
+        for (t, &w) in scores.iter().enumerate().take(seq_len) {
+            let v_off = (t * n_kv_heads + kv_h) * head_dim;
+            let v_vec = &v_cache[v_off..v_off + head_dim];
+            for i in 0..head_dim {
+                out_head[i] += w * v_vec[i];
+            }
+        }
+    }
+}
+
+/// GQA step with FP16 KV storage (dequant on the fly).
+#[allow(clippy::too_many_arguments)]
+pub fn grouped_query_attention_step_kv_f16(
+    out: &mut [f32],
+    q: &[f32],
+    k_cache: &[u16],
+    v_cache: &[u16],
+    pos: usize,
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    scale: f32,
+    attn_scratch: &mut [f32],
+) {
+    let seq_len = pos + 1;
+    debug_assert!(attn_scratch.len() >= seq_len);
+    let scores = &mut attn_scratch[..seq_len];
+    let n_rep = n_heads / n_kv_heads;
+    for h in 0..n_heads {
+        let kv_h = h / n_rep;
+        let q_head = &q[h * head_dim..(h + 1) * head_dim];
+        for (t, score) in scores.iter_mut().enumerate().take(seq_len) {
+            let k_off = (t * n_kv_heads + kv_h) * head_dim;
+            *score = scale * dot_q_f16_cache(q_head, &k_cache[k_off..k_off + head_dim]);
+        }
+        softmax_inplace(scores);
+        let out_head = &mut out[h * head_dim..(h + 1) * head_dim];
+        out_head.fill(0.0);
+        for (t, &w) in scores.iter().enumerate().take(seq_len) {
+            let v_off = (t * n_kv_heads + kv_h) * head_dim;
+            for i in 0..head_dim {
+                out_head[i] += w * crate::fp16::f16_to_f32(v_cache[v_off + i]);
+            }
+        }
+    }
+}
+
+#[inline]
+fn dot_q_f16_cache(q: &[f32], k_f16: &[u16]) -> f32 {
+    q.iter()
+        .zip(k_f16)
+        .map(|(&qv, &kv)| qv * crate::fp16::f16_to_f32(kv))
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rmsnorm_reference() {
+        let x = [1.0_f32, 2.0, 3.0];
+        let w = [1.0, 1.0, 1.0];
+        let eps = 1e-5;
+        let mut out = [0.0; 3];
+        rmsnorm(&mut out, &x, &w, eps);
+        let rms = ((1.0 + 4.0 + 9.0) / 3.0 + eps).sqrt();
+        for i in 0..3 {
+            assert!((out[i] - x[i] / rms).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn softmax_sums_to_one() {
+        let mut x = [1.0_f32, 2.0, 3.0];
+        softmax_inplace(&mut x);
+        let s: f32 = x.iter().sum();
+        assert!((s - 1.0).abs() < 1e-5);
+    }
+}
