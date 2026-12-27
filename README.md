@@ -20,6 +20,26 @@ Phase 1 targets:
 - True continuous batching for multi-agent serving.
 - Broad quant coverage: F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0 and Q2_K through Q6_K.
 
+## Roadmap
+
+### Phase 1: standard GGUF drop-in
+
+Phase 1 stays on standard GGUF v3, so anyone can drop in existing models right away. Correctness is gated on parity with llama.cpp before any speed number is published.
+
+### Phase 2: Blood Model Format (`.bmf`)
+
+Phase 2 starts once Phase 1 GGUF parity is green. It adds a one-time hardware-native repack:
+
+```sh
+bloodrust-llama pack model.gguf -o model.bmf
+```
+
+- `.bmf` (Blood Model Format) lays weights out directly for the host hardware: Metal simdgroups on Apple GPUs, or AVX-512/NEON tiles on CPUs.
+- Weights are stored in 32-weight warp-uniform mixed-bit blocks (`BLOOD_Q4_ADAPTIVE`), mixing 2-bit, 4-bit and 8-bit by real-data error importance, so each block decodes uniformly within a warp or SIMD lane group.
+- Loading stays memory-mapped and zero-copy, and the packed layout feeds fused dequantize-and-multiply kernels.
+- Quantization quality is evaluated against FP16 output parity on real model outputs, rather than raw weight MSE.
+- Standard GGUF remains the Phase 1 drop-in format. `.bmf` is an optional packed layout produced from a GGUF file, not a replacement for loading existing GGUF models.
+
 ## Credits
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) by Georgi Gerganov and contributors is the reference implementation and the oracle we measure parity against. The GGUF format is its work.
