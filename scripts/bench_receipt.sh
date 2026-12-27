@@ -52,6 +52,9 @@ if [[ -n "${PEAK_KB:-}" ]]; then
   echo "external peak RSS sample (time): ${PEAK_KB} KiB" | tee -a "$OUT_DIR/notes.txt"
 fi
 
+echo "validating receipt JSON..."
+python3 -m json.tool "$JSON_PATH" >/dev/null
+
 echo "receipt JSON: $JSON_PATH"
 echo "receipt Markdown: $MD_PATH"
 cat "$MD_PATH"

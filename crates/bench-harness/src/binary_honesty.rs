@@ -135,12 +135,12 @@ fn verify_elf(path: &str, data: &[u8]) -> BinaryHonestyReport {
             let sh_off = e_shoff + i * e_shentsize;
             let name_off = read_u32(data, sh_off, le).unwrap_or(0) as usize;
             if name_off < shstr_size {
-                    if let Some(name) = read_cstr(data, shstr_offset + name_off) {
-                        if unwind_names.contains(&name) {
-                            unwind_sh = true;
-                            break;
-                        }
+                if let Some(name) = read_cstr(data, shstr_offset + name_off) {
+                    if unwind_names.contains(&name) {
+                        unwind_sh = true;
+                        break;
                     }
+                }
             }
         }
     }

@@ -163,7 +163,7 @@ fn run_bench_command(args: &[String]) -> ExitCode {
         return if parity.ok {
             ExitCode::SUCCESS
         } else {
-            ExitCode::from(4);
+            ExitCode::from(4)
         };
     }
 

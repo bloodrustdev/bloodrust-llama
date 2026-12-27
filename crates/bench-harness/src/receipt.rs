@@ -15,7 +15,9 @@ pub struct Receipt {
     pub prefill_tok_s: SampleStats,
     pub decode_tok_s: SampleStats,
     pub runs: usize,
-    pub speed_label: &'static str,
+    pub cold_start_label: &'static str,
+    pub prefill_tok_s_label: &'static str,
+    pub decode_tok_s_label: &'static str,
     pub honesty: BinaryHonestyReport,
     pub parity: ParityReport,
 }
@@ -78,22 +80,21 @@ impl Receipt {
 
         out.push_str("    \"execution_speed\": {\n");
         let _ = writeln!(out, "      \"runs\": {},", self.runs);
-        let _ = writeln!(out, "      \"label\": \"{}\",", self.speed_label);
         out.push_str("      \"cold_start_ms\": {\"median\": ");
         out.push_str(&fmt_f(self.cold_start_ms.median));
         out.push_str(", \"p95\": ");
         out.push_str(&fmt_f(self.cold_start_ms.p95));
-        out.push_str("},\n");
+        let _ = writeln!(out, ", \"label\": \"{}\"}},", self.cold_start_label);
         out.push_str("      \"prefill_tok_s\": {\"median\": ");
         out.push_str(&fmt_f(self.prefill_tok_s.median));
         out.push_str(", \"p95\": ");
         out.push_str(&fmt_f(self.prefill_tok_s.p95));
-        out.push_str("},\n");
+        let _ = writeln!(out, ", \"label\": \"{}\"}},", self.prefill_tok_s_label);
         out.push_str("      \"decode_tok_s\": {\"median\": ");
         out.push_str(&fmt_f(self.decode_tok_s.median));
         out.push_str(", \"p95\": ");
         out.push_str(&fmt_f(self.decode_tok_s.p95));
-        out.push_str("}\n");
+        let _ = writeln!(out, ", \"label\": \"{}\"}}", self.decode_tok_s_label);
         out.push_str("    }\n");
         out.push_str("  },\n");
 
@@ -106,7 +107,7 @@ impl Receipt {
         out.push_str("  \"parity\": {\n");
         let _ = writeln!(
             out,
-            "    \"ok\": {},\n    \"llama_cli_present\": {}",
+            "    \"ok\": {},\n    \"llama_cli_present\": {},",
             self.parity.ok, self.parity.llama_cli_present
         );
         out.push_str("    \"cases\": [\n");
@@ -159,17 +160,17 @@ pub fn format_markdown_table(receipt: &Receipt) -> String {
     let _ = writeln!(
         out,
         "| Cold start (median / p95 ms) | {:.4} / {:.4} | {} |",
-        receipt.cold_start_ms.median, receipt.cold_start_ms.p95, receipt.speed_label
+        receipt.cold_start_ms.median, receipt.cold_start_ms.p95, receipt.cold_start_label
     );
     let _ = writeln!(
         out,
         "| Prefill tok/s (median / p95) | {:.4} / {:.4} | {} |",
-        receipt.prefill_tok_s.median, receipt.prefill_tok_s.p95, receipt.speed_label
+        receipt.prefill_tok_s.median, receipt.prefill_tok_s.p95, receipt.prefill_tok_s_label
     );
     let _ = writeln!(
         out,
         "| Decode tok/s (median / p95) | {:.4} / {:.4} | {} |",
-        receipt.decode_tok_s.median, receipt.decode_tok_s.p95, receipt.speed_label
+        receipt.decode_tok_s.median, receipt.decode_tok_s.p95, receipt.decode_tok_s_label
     );
 
     out.push_str("\n## Binary honesty\n\n");
@@ -199,4 +200,83 @@ pub fn format_markdown_table(receipt: &Receipt) -> String {
     }
     out.push('\n');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    use crate::binary_honesty::verify_binary_honesty;
+    use crate::parity::run_parity_suite;
+    use crate::runner::{run_bench, BenchConfig};
+    use crate::stats::summarize;
+
+    use super::*;
+
+    fn assert_strict_json_via_python(json: &str) {
+        if Command::new("python3")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_err()
+        {
+            return;
+        }
+        let mut child = Command::new("python3")
+            .args(["-c", "import json,sys; json.load(sys.stdin)"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("python3");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(json.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "invalid JSON: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn receipt_json_is_strict_json() {
+        let exe = std::env::current_exe().unwrap();
+        let honesty = verify_binary_honesty(&exe);
+        let parity = run_parity_suite(1e-5);
+        let receipt = Receipt {
+            binary_sizes: vec![],
+            peak_rss_kb: 0,
+            peak_rss_label: "measured",
+            cold_start_ms: summarize(&[1.0]),
+            prefill_tok_s: summarize(&[2.0]),
+            decode_tok_s: summarize(&[3.0]),
+            runs: 1,
+            cold_start_label: "measured",
+            prefill_tok_s_label: "mock",
+            decode_tok_s_label: "mock",
+            honesty,
+            parity,
+        };
+        let json = receipt.to_json_pretty();
+        assert_strict_json_via_python(&json);
+    }
+
+    #[test]
+    fn bench_report_json_is_strict_json() {
+        let config = BenchConfig {
+            executable: std::env::current_exe().unwrap(),
+            runs: 2,
+            warmup: 0,
+            ..BenchConfig::default()
+        };
+        let report = run_bench(&config);
+        assert_strict_json_via_python(&report.json);
+    }
 }

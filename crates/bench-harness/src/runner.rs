@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use crate::binary_honesty::verify_binary_honesty;
@@ -85,7 +85,9 @@ pub fn run_bench(config: &BenchConfig) -> BenchReport {
         prefill_tok_s: summarize(&prefill_samples),
         decode_tok_s: summarize(&decode_samples),
         runs: config.runs,
-        speed_label: "measured",
+        cold_start_label: "measured",
+        prefill_tok_s_label: "mock",
+        decode_tok_s_label: "mock",
         honesty,
         parity,
     };
@@ -134,7 +136,11 @@ fn timed_iteration(
 
 fn measure_cold_start_ms(executable: &Path) -> f64 {
     let t0 = Instant::now();
-    let _ = Command::new(executable).arg("help").status();
+    let _ = Command::new(executable)
+        .arg("help")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
     t0.elapsed().as_secs_f64() * 1000.0
 }
 
