@@ -3,6 +3,8 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use engine::{default_engine_options, GenerateConfig, Model, SamplerConfig};
+use gguf::GgufFile;
+use tokenizer::Tokenizer;
 
 use crate::binary_honesty::verify_binary_honesty;
 use crate::binary_size::measure_disk_footprint;
@@ -20,6 +22,7 @@ pub struct BenchConfig {
     pub warmup: usize,
     pub logit_tolerance: f32,
     pub model_path: Option<PathBuf>,
+    pub llama_bin: Option<PathBuf>,
 }
 
 impl Default for BenchConfig {
@@ -30,6 +33,7 @@ impl Default for BenchConfig {
             warmup: 1,
             logit_tolerance: 1e-5,
             model_path: None,
+            llama_bin: None,
         }
     }
 }
@@ -46,9 +50,10 @@ pub struct BenchReport {
 pub fn run_bench(config: &BenchConfig) -> BenchReport {
     let honesty = verify_binary_honesty(&config.executable);
     let binary_sizes = measure_disk_footprint(&config.executable);
-    let parity = crate::parity::run_parity_suite_with_model(
+    let parity = crate::parity::run_parity_suite_with_llama(
         config.logit_tolerance,
         config.model_path.as_deref(),
+        config.llama_bin.as_deref(),
     );
 
     let mut cold_samples = Vec::new();
@@ -62,13 +67,15 @@ pub fn run_bench(config: &BenchConfig) -> BenchReport {
         ("mock", "mock")
     };
 
+    let bench_prompt = crate::parity::PARITY_BENCH_PROMPT;
+    let bench_decode = crate::parity::PARITY_DECODE_TOKENS;
+
     if let Some(ref model) = config.model_path {
         for _ in 0..config.warmup {
-            let _ = measured_timed_iteration(model, fx.seed, fx.prefill_tokens, fx.decode_tokens);
+            let _ = measured_timed_iteration(model, bench_prompt, fx.seed, bench_decode);
         }
         for _ in 0..config.runs {
-            let sample =
-                measured_timed_iteration(model, fx.seed, fx.prefill_tokens, fx.decode_tokens);
+            let sample = measured_timed_iteration(model, bench_prompt, fx.seed, bench_decode);
             cold_samples.push(sample.cold_start_ms);
             prefill_samples.push(sample.prefill_tok_s);
             decode_samples.push(sample.decode_tok_s);
@@ -158,12 +165,12 @@ fn mock_timed_iteration(
 
 fn measured_timed_iteration(
     model_path: &Path,
+    prompt_text: &str,
     seed: u64,
-    prefill_n: usize,
     decode_n: usize,
 ) -> IterationSample {
     let cold_start_ms = measure_model_cold_start_ms(model_path);
-    let stats = run_engine_bench(model_path, seed, prefill_n, decode_n);
+    let stats = run_engine_bench(model_path, prompt_text, seed, decode_n);
     IterationSample {
         cold_start_ms,
         prefill_tok_s: stats.prefill_tok_s,
@@ -179,15 +186,19 @@ fn measure_model_cold_start_ms(model_path: &Path) -> f64 {
 
 fn run_engine_bench(
     model_path: &Path,
+    prompt_text: &str,
     seed: u64,
-    prefill_n: usize,
     decode_n: usize,
 ) -> engine::GenerationStats {
     let model = Model::open(model_path).expect("open gguf model");
+    let gguf = GgufFile::open(model_path).expect("open gguf metadata");
+    let tok = Tokenizer::from_gguf(&gguf).expect("tokenizer");
+    let prompt = tok
+        .encode(prompt_text, tok.config().add_bos)
+        .expect("encode prompt");
     let mut engine = model
         .engine(default_engine_options(None, false))
         .expect("engine");
-    let prompt: Vec<u32> = (0..prefill_n).map(|i| 3 + (i as u32 % 4)).collect();
     let gen = GenerateConfig {
         max_tokens: decode_n,
         add_bos: false,

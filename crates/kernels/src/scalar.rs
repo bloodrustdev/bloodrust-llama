@@ -7,6 +7,21 @@ use crate::dequant::{
 use crate::fp16::f16_to_f32;
 
 #[inline]
+pub fn vec_dot_q4_0_q8_0(a: &BlockQ4_0, b: &BlockQ8_0) -> f32 {
+    let d_a = f16_to_f32(a.d);
+    let d_b = f16_to_f32(b.d);
+    let mut sum = 0_i32;
+    for j in 0..16 {
+        let q = a.qs[j];
+        let v0 = (q & 0x0f) as i32 - 8;
+        let v1 = (q >> 4) as i32 - 8;
+        sum += v0 * b.qs[j] as i32;
+        sum += v1 * b.qs[j + 16] as i32;
+    }
+    (sum as f32) * d_a * d_b
+}
+
+#[inline]
 pub fn vec_dot_q4_0_f32(b: &BlockQ4_0, x: &[f32]) -> f32 {
     debug_assert!(x.len() >= QK4_0);
     let d = f16_to_f32(b.d);
@@ -72,7 +87,7 @@ pub fn vec_dot_q6_k_f32(b: &BlockQ6_K, x: &[f32]) -> f32 {
 
 #[inline]
 fn q6_q(ql: u8, qh: u8, shift: u32) -> i32 {
-    let lo = (ql & 0x0f) as i32;
+    let lo = (if shift >= 4 { ql >> 4 } else { ql & 0x0f }) as i32;
     let hi = ((qh >> shift) & 3) as i32;
     (lo | (hi << 4)) - 32
 }

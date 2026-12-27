@@ -1,3 +1,5 @@
+use kernels::blocks::{BlockQ8_0, QK8_0};
+
 use crate::config::ModelConfig;
 
 /// Preallocated activations; decode must not allocate on the heap.
@@ -18,6 +20,7 @@ pub struct ScratchBuffers {
     pub norm_weight: Vec<f32>,
     pub q_head: Vec<f32>,
     pub k_head: Vec<f32>,
+    pub x_q8: Vec<BlockQ8_0>,
 }
 
 impl ScratchBuffers {
@@ -46,6 +49,13 @@ impl ScratchBuffers {
             norm_weight: vec![0.0; d],
             q_head: vec![0.0; hd],
             k_head: vec![0.0; hd],
+            x_q8: vec![
+                BlockQ8_0 {
+                    d: 0,
+                    qs: [0; QK8_0]
+                };
+                (d.max(config.vocab_size).max(ffn) / QK8_0).max(1)
+            ],
         }
     }
 }

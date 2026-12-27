@@ -1,13 +1,13 @@
 use kernels::blocks::{BlockQ4_0, BlockQ4_K, BlockQ6_K, BlockQ8_0, QK4_0, QK8_0, QK_K};
 use kernels::dequant::{dequant_q4_0, dequant_q4_k, dequant_q6_k, dequant_q8_0, vec_dot_f32};
 use kernels::dispatch::{
-    matvec_q4_0, vec_dot_f32 as vec_dot_f32_disp, vec_dot_q4_0_f32, vec_dot_q8_0_f32,
+    matvec_q4_0, vec_dot_f32 as vec_dot_f32_disp, vec_dot_q4_0_f32, vec_dot_q4_0_q8_0,
+    vec_dot_q4_k_f32, vec_dot_q6_k_f32, vec_dot_q8_0_f32,
 };
 use kernels::fp16::{bf16_to_f32, f16_to_f32, f32_to_bf16, f32_to_f16};
 use kernels::kv_cache::KvCache;
-use kernels::scalar::{
-    self, matvec_bf16, matvec_f16, matvec_f32, matvec_q4_k, matvec_q6_k, vec_dot_q6_k_f32,
-};
+use kernels::quantize::quantize_block_q8_0;
+use kernels::scalar::{self, matvec_bf16, matvec_f16, matvec_f32, matvec_q4_k, matvec_q6_k};
 use kernels::transform::{
     grouped_query_attention_step, grouped_query_attention_step_kv_f16, rmsnorm, rope_inplace, silu,
     softmax_inplace, swiglu_inplace,
@@ -102,6 +102,21 @@ fn simd_scalar_parity_q8_0_edge_lengths() {
 }
 
 #[test]
+fn q4_0_q8_0_matches_f32_dot() {
+    let w: [f32; QK4_0] = core::array::from_fn(|i| (i as f32 - 12.0) * 0.07);
+    let x: [f32; QK4_0] = core::array::from_fn(|i| (i as f32) * 0.11 - 2.0);
+    let b = quantize_q4_0_block(&w);
+    let mut qb = BlockQ8_0 {
+        d: 0,
+        qs: [0; QK8_0],
+    };
+    quantize_block_q8_0(&x, &mut qb);
+    let f32_dot = vec_dot_q4_0_f32(&b, &x);
+    let q_dot = vec_dot_q4_0_q8_0(&b, &qb);
+    assert!((f32_dot - q_dot).abs() < 1e-1, "{f32_dot} vs {q_dot}");
+}
+
+#[test]
 fn negative_scale_q4_0_parity() {
     let b = BlockQ4_0 {
         d: f32_to_f16(-0.5),
@@ -136,8 +151,12 @@ fn q4_k_q6_k_dequant_matvec_parity() {
 
     let mut w6 = [0.0_f32; QK_K];
     dequant_q6_k(&b6, &mut w6);
+    let v6_scalar = scalar::vec_dot_q6_k_f32(&b6, &x);
+    assert!(max_abs_err(v6_scalar, vec_dot_f32(&w6, &x)) < EPS_PARITY);
     let v6 = vec_dot_q6_k_f32(&b6, &x);
-    assert!(max_abs_err(v6, vec_dot_f32(&w6, &x)) < EPS_PARITY);
+    assert!(max_abs_err(v6_scalar, v6) < EPS_PARITY);
+    let simd_q4 = vec_dot_q4_k_f32(&b4, &x);
+    assert!(max_abs_err(fused, simd_q4) < EPS_PARITY);
 
     let mut out = [0.0_f32; 1];
     matvec_q4_k(&[b4], &x, &mut out);

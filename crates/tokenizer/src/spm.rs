@@ -58,18 +58,18 @@ pub fn encode_spm(
         return Ok(Vec::new());
     }
     let mut buffer = text.to_string();
-    escape_whitespace(&mut buffer);
     if add_space_prefix {
         let prepend = match config.metaspace_prepend {
-            MetaspacePrependScheme::Never => true,
-            MetaspacePrependScheme::First => !buffer.starts_with(ESCAPE_SPACE),
-            MetaspacePrependScheme::Always => !buffer.starts_with(ESCAPE_SPACE),
+            MetaspacePrependScheme::Never | MetaspacePrependScheme::Always => true,
+            MetaspacePrependScheme::First => {
+                !text.starts_with(' ') && !text.starts_with('\t') && !text.starts_with(ESCAPE_SPACE)
+            }
         };
         if prepend {
-            buffer.insert(0, ESCAPE_SPACE);
+            buffer.insert(0, ' ');
         }
     }
-    let buffer = buffer;
+    escape_whitespace(&mut buffer);
 
     let mut symbols = Vec::new();
     for (index, (offset, ch)) in buffer.char_indices().enumerate() {
