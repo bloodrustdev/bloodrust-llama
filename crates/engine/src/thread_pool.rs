@@ -41,6 +41,32 @@ struct PoolInner {
     shutdown: AtomicUsize,
 }
 
+impl PoolInner {
+    /// Reset chunk counter and publish `generation` so workers cannot miss `work_cv` wakeups.
+    fn publish_work(&self, generation: u64) {
+        self.workers_done.store(0, Ordering::Release);
+        self.next_chunk.store(0, Ordering::Release);
+        let guard = self.idle_mutex.lock().expect("idle mutex");
+        self.work_gen.store(generation, Ordering::Release);
+        self.work_cv.notify_all();
+        drop(guard);
+    }
+
+    fn notify_shutdown(&self) {
+        self.shutdown.store(1, Ordering::Release);
+        let guard = self.idle_mutex.lock().expect("idle mutex");
+        self.work_cv.notify_all();
+        drop(guard);
+    }
+
+    fn worker_finished(&self) {
+        self.workers_done.fetch_add(1, Ordering::AcqRel);
+        let guard = self.completion_mutex.lock().expect("completion mutex");
+        drop(guard);
+        self.done_cv.notify_one();
+    }
+}
+
 pub struct MatvecThreadPool {
     inner: Arc<PoolInner>,
     _workers: Vec<JoinHandle<()>>,
@@ -207,10 +233,7 @@ impl MatvecThreadPool {
             jobs.generation
         };
 
-        self.inner.workers_done.store(0, Ordering::Release);
-        self.inner.work_gen.store(generation, Ordering::Release);
-        self.inner.next_chunk.store(0, Ordering::Release);
-        self.inner.work_cv.notify_all();
+        self.inner.publish_work(generation);
 
         execute_chunks(
             &self.inner,
@@ -241,8 +264,7 @@ impl MatvecThreadPool {
 
 impl Drop for MatvecThreadPool {
     fn drop(&mut self) {
-        self.inner.shutdown.store(1, Ordering::Release);
-        self.inner.work_cv.notify_all();
+        self.inner.notify_shutdown();
     }
 }
 
@@ -312,8 +334,7 @@ fn worker_main(inner: Arc<PoolInner>, worker_id: usize) {
             job.chunk,
         );
 
-        inner.workers_done.fetch_add(1, Ordering::Release);
-        inner.done_cv.notify_one();
+        inner.worker_finished();
         seen_gen = job.generation;
     }
 }
@@ -393,7 +414,8 @@ mod tests {
 
     use super::*;
 
-    const STRESS_TIMEOUT: Duration = Duration::from_secs(45);
+    /// Per `run_stress` call; a hang must panic before this elapses (keeps CI alive).
+    const STRESS_TIMEOUT: Duration = Duration::from_secs(20);
 
     fn stress_iters(nrows: usize, iters_default: usize) -> usize {
         if nrows >= 3072 {
@@ -514,10 +536,11 @@ mod tests {
         ];
 
         let start = Instant::now();
-        for _ in 0..iters {
+        for i in 0..iters {
             assert!(
                 start.elapsed() < STRESS_TIMEOUT,
-                "stress timeout pool={pool_threads} threads={matvec_threads} {ty:?} {nrows}x{ncols}"
+                "thread pool hung: iter={i}/{iters} pool={pool_threads} matvec_threads={matvec_threads} ty={ty:?} shape={nrows}x{ncols} (limit {:?})",
+                STRESS_TIMEOUT
             );
             out.fill(0.0);
             match ty {
@@ -550,43 +573,41 @@ mod tests {
     const QWEN_DIMS: &[(usize, usize)] =
         &[(1024, 1), (1024, 7), (1024, 96), (1024, 1024), (1024, 3072)];
 
-    #[test]
-    fn thread_pool_high_thread_stress_no_deadlock() {
+    const THREAD_COUNTS: &[usize] = &[4, 8, 16, 24, 32];
+
+    fn stress_matrix(iters_base: usize) {
         let dims: &[(usize, usize)] = if cfg!(debug_assertions) {
             &[(1024, 7), (1024, 96), (1024, 3072)]
         } else {
             QWEN_DIMS
         };
         for &(ncols, nrows) in dims {
-            for &pool_t in &[24usize, 32] {
+            for &pool_t in THREAD_COUNTS {
+                if pool_t < 4 {
+                    continue;
+                }
                 for &ty in &[GgmlType::Q4_0, GgmlType::Q4_K, GgmlType::Q6_K] {
-                    let mut iters = stress_iters(nrows, 2_000);
+                    let mut iters = stress_iters(nrows, iters_base);
                     if cfg!(debug_assertions) {
-                        iters = (iters / 8).max(16);
+                        iters = (iters / 8).max(12);
                     }
                     run_stress(pool_t, pool_t, ty, ncols, nrows, iters);
-                    if nrows >= 128 {
-                        run_stress(pool_t, pool_t / 2, ty, ncols, nrows, iters / 2);
+                    if nrows >= 128 && pool_t >= 8 {
+                        run_stress(pool_t, pool_t / 2, ty, ncols, nrows, (iters / 2).max(8));
                     }
                 }
             }
         }
     }
 
-    /// Full combinatorial stress (release): `cargo test -p engine thread_pool_stress_full --release -- --ignored`
     #[test]
-    #[ignore]
+    fn thread_pool_high_thread_stress_no_deadlock() {
+        stress_matrix(800);
+    }
+
+    #[test]
     fn thread_pool_stress_full() {
-        for &(ncols, nrows) in QWEN_DIMS {
-            for &pool_t in &[24usize, 32] {
-                for &ty in &[GgmlType::Q4_0, GgmlType::Q4_K, GgmlType::Q6_K] {
-                    let iters = stress_iters(nrows, 2_000);
-                    run_stress(pool_t, pool_t, ty, ncols, nrows, iters);
-                    if nrows >= 128 {
-                        run_stress(pool_t, pool_t / 2, ty, ncols, nrows, iters / 2);
-                    }
-                }
-            }
-        }
+        let base = if cfg!(debug_assertions) { 400 } else { 2_000 };
+        stress_matrix(base);
     }
 }
