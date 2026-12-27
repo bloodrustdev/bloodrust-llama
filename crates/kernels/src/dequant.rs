@@ -8,8 +8,8 @@ pub fn dequant_q4_0(b: &BlockQ4_0, out: &mut [f32; QK4_0]) {
     let d = f16_to_f32(b.d);
     for j in 0..16 {
         let q = b.qs[j];
-        out[2 * j] = ((q & 0x0f) as f32 - 8.0) * d;
-        out[2 * j + 1] = ((q >> 4) as f32 - 8.0) * d;
+        out[j] = ((q & 0x0f) as f32 - 8.0) * d;
+        out[j + 16] = ((q >> 4) as f32 - 8.0) * d;
     }
 }
 

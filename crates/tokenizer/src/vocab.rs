@@ -43,12 +43,27 @@ pub enum TokenizerKind {
     Bpe(BpeOptions),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BpePretokenizer {
+    Gpt2,
+    Qwen2,
+    NewlineEscaped,
+}
+
 #[derive(Clone, Debug)]
 pub struct BpeOptions {
     pub merge_ranks: HashMap<(String, String), usize>,
     pub ignore_merges: bool,
     pub byte_encode: bool,
     pub escape_whitespaces: bool,
+    pub pretokenizer: BpePretokenizer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetaspacePrependScheme {
+    Never,
+    First,
+    Always,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +76,7 @@ pub struct TokenizerConfig {
     pub add_bos: bool,
     pub add_eos: bool,
     pub add_space_prefix: bool,
+    pub metaspace_prepend: MetaspacePrependScheme,
     pub byte_to_gpt2: HashMap<u8, char>,
     pub gpt2_char_to_byte: HashMap<char, u8>,
 }
@@ -105,7 +121,7 @@ impl TokenizerConfig {
 
         let (kind, mut bos_id, mut eos_id) = match model.as_str() {
             "llama" => (TokenizerKind::Spm, Some(1_u32), Some(2_u32)),
-            "gpt2" | "gemma4" | "whitespace" | "hybriddna" => {
+            "gpt2" | "qwen2" | "gemma4" | "whitespace" | "hybriddna" => {
                 let merges =
                     read_string_array(metadata, "tokenizer.ggml.merges").unwrap_or_default();
                 let merge_ranks = parse_merges(&merges);
@@ -121,12 +137,27 @@ impl TokenizerConfig {
 
         bos_id = optional_u32(metadata, "tokenizer.ggml.bos_token_id").or(bos_id);
         eos_id = optional_u32(metadata, "tokenizer.ggml.eos_token_id").or(eos_id);
-        let add_bos = optional_bool(metadata, "tokenizer.ggml.add_bos_token", false);
+        let default_add_bos = matches!(kind, TokenizerKind::Spm);
+        let add_bos = optional_bool(metadata, "tokenizer.ggml.add_bos_token", default_add_bos);
         let add_eos = optional_bool(metadata, "tokenizer.ggml.add_eos_token", false);
 
         let default_space_prefix = matches!(kind, TokenizerKind::Spm);
-        let add_space_prefix =
-            optional_bool(metadata, "tokenizer.ggml.add_prefix", default_space_prefix);
+        let add_space_prefix = optional_bool(
+            metadata,
+            "tokenizer.ggml.add_space_prefix",
+            optional_bool(metadata, "tokenizer.ggml.add_prefix", default_space_prefix),
+        );
+
+        let metaspace_prepend = metadata
+            .get_str("tokenizer.ggml.metaspace_prepend_scheme")
+            .ok()
+            .map(|s| match s {
+                "never" => MetaspacePrependScheme::Never,
+                "first" => MetaspacePrependScheme::First,
+                "always" => MetaspacePrependScheme::Always,
+                _ => MetaspacePrependScheme::First,
+            })
+            .unwrap_or(MetaspacePrependScheme::First);
 
         let (byte_to_gpt2, gpt2_char_to_byte) = gpt2_byte_maps();
 
@@ -139,6 +170,7 @@ impl TokenizerConfig {
             add_bos,
             add_eos,
             add_space_prefix,
+            metaspace_prepend,
             byte_to_gpt2,
             gpt2_char_to_byte,
         })
@@ -174,19 +206,23 @@ impl TokenizerConfig {
 }
 
 fn bpe_options_for_pre(pre: &str, merge_ranks: HashMap<(String, String), usize>) -> BpeOptions {
-    let (ignore_merges, byte_encode, escape_whitespaces) = match pre {
+    let (ignore_merges, byte_encode, escape_whitespaces, pretokenizer) = match pre {
         "llama3" | "llama-v3" | "llama-bpe" | "falcon3" | "falcon-h1" | "midm-2.0"
-        | "jina-v5-nano" | "lfm2" => (true, true, false),
-        "gemma4" | "mmbert" | "sarvam-moe" | "domyn-small" => (false, false, true),
-        "whitespace" | "soprano" => (false, false, false),
-        "minicpm5" => (true, true, false),
-        _ => (false, true, false),
+        | "jina-v5-nano" | "lfm2" => (true, true, false, BpePretokenizer::Gpt2),
+        "qwen2" => (false, true, false, BpePretokenizer::Qwen2),
+        "gemma4" | "mmbert" | "sarvam-moe" | "domyn-small" => {
+            (false, false, true, BpePretokenizer::NewlineEscaped)
+        }
+        "whitespace" | "soprano" => (false, false, false, BpePretokenizer::Gpt2),
+        "minicpm5" => (true, true, false, BpePretokenizer::Gpt2),
+        _ => (false, true, false, BpePretokenizer::Gpt2),
     };
     BpeOptions {
         merge_ranks,
         ignore_merges,
         byte_encode,
         escape_whitespaces,
+        pretokenizer,
     }
 }
 

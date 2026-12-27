@@ -17,6 +17,7 @@ pub struct ModelConfig {
     pub head_count: usize,
     pub head_count_kv: usize,
     pub head_dim: usize,
+    pub value_head_dim: usize,
     pub rms_norm_eps: f32,
     pub rope_freq_base: f32,
     pub context_length: usize,
@@ -43,10 +44,22 @@ impl ModelConfig {
         let feed_forward_length = md_get_usize(md, &format!("{prefix}.feed_forward_length"))?;
         let head_count = md_get_usize(md, &format!("{prefix}.attention.head_count"))?;
         let head_count_kv = md_get_usize(md, &format!("{prefix}.attention.head_count_kv"))?;
-        if head_count == 0 || embedding_length % head_count != 0 {
-            return Err(EngineError::InvalidConfig("head_count vs embedding_length"));
+        if head_count == 0 {
+            return Err(EngineError::InvalidConfig("head_count is zero"));
         }
-        let head_dim = embedding_length / head_count;
+        let head_dim = match optional_usize(md, &format!("{prefix}.attention.key_length")) {
+            Some(d) => d,
+            None => {
+                if embedding_length % head_count != 0 {
+                    return Err(EngineError::InvalidConfig(
+                        "head_count vs embedding_length (missing key_length)",
+                    ));
+                }
+                embedding_length / head_count
+            }
+        };
+        let value_head_dim =
+            optional_usize(md, &format!("{prefix}.attention.value_length")).unwrap_or(head_dim);
         let rms_norm_eps = md_get_f32(md, &format!("{prefix}.attention.layer_norm_rms_epsilon"))?;
         let rope_freq_base = md_get_f32(md, &format!("{prefix}.rope.freq_base"))?;
         let context_length = md
@@ -74,6 +87,7 @@ impl ModelConfig {
             head_count,
             head_count_kv,
             head_dim,
+            value_head_dim,
             rms_norm_eps,
             rope_freq_base,
             context_length,
@@ -93,6 +107,10 @@ fn md_get_u32(md: &MetadataMap, key: &str) -> Result<u32> {
 fn md_get_usize(md: &MetadataMap, key: &str) -> Result<usize> {
     let v = md_get_u32(md, key)?;
     usize::try_from(v).map_err(|_| EngineError::InvalidConfig("metadata value too large"))
+}
+
+fn optional_usize(md: &MetadataMap, key: &str) -> Option<usize> {
+    md.get_u32(key).ok().and_then(|v| usize::try_from(v).ok())
 }
 
 fn md_get_f32(md: &MetadataMap, key: &str) -> Result<f32> {

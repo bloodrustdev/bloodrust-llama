@@ -65,6 +65,7 @@ pub struct ParityReport {
     pub cases: Vec<ParityCaseResult>,
     pub llama_cli_present: bool,
     pub ok: bool,
+    pub real_model_parity: Option<String>,
 }
 
 enum LlamaCliOutcome {
@@ -74,6 +75,13 @@ enum LlamaCliOutcome {
 }
 
 pub fn run_parity_suite(logit_tolerance_default: f32) -> ParityReport {
+    run_parity_suite_with_model(logit_tolerance_default, None)
+}
+
+pub fn run_parity_suite_with_model(
+    logit_tolerance_default: f32,
+    model_path: Option<&Path>,
+) -> ParityReport {
     let llama = find_llama_cli();
     let mut cases = Vec::new();
     let mut ok = true;
@@ -110,10 +118,26 @@ pub fn run_parity_suite(logit_tolerance_default: f32) -> ParityReport {
         }
     }
 
+    let mut real_model_parity = None;
+    if model_path.is_some() {
+        if let Some(bin) = llama.as_ref() {
+            let msg = format!(
+                "skipped (no model-level llama.cpp oracle wired yet; cli={})",
+                bin.display()
+            );
+            real_model_parity = Some(msg);
+            ok = false;
+        } else {
+            real_model_parity = Some("skipped (llama-cli/llama-completion not found)".to_string());
+            ok = false;
+        }
+    }
+
     ParityReport {
         llama_cli_present: llama.is_some(),
         cases,
         ok,
+        real_model_parity,
     }
 }
 

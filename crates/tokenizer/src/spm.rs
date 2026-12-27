@@ -52,24 +52,30 @@ pub fn encode_spm(
     text: &str,
     add_space_prefix: bool,
 ) -> Result<Vec<u32>> {
+    use crate::vocab::MetaspacePrependScheme;
+
     if text.is_empty() {
         return Ok(Vec::new());
     }
     let mut buffer = text.to_string();
     escape_whitespace(&mut buffer);
-    if add_space_prefix && !buffer.starts_with(ESCAPE_SPACE) {
-        buffer.insert(0, ESCAPE_SPACE);
+    if add_space_prefix {
+        let prepend = match config.metaspace_prepend {
+            MetaspacePrependScheme::Never => true,
+            MetaspacePrependScheme::First => !buffer.starts_with(ESCAPE_SPACE),
+            MetaspacePrependScheme::Always => !buffer.starts_with(ESCAPE_SPACE),
+        };
+        if prepend {
+            buffer.insert(0, ESCAPE_SPACE);
+        }
     }
     let buffer = buffer;
-    let bytes = buffer.as_bytes();
 
     let mut symbols = Vec::new();
-    let mut index = 0usize;
-    let mut offset = 0usize;
-    while offset < bytes.len() {
-        let len = utf8_char_len(bytes[offset]);
+    for (index, (offset, ch)) in buffer.char_indices().enumerate() {
+        let len = ch.len_utf8();
         let prev = index as isize - 1;
-        let next = if offset + len >= bytes.len() {
+        let next = if offset + len >= buffer.len() {
             -1
         } else {
             (index + 1) as isize
@@ -80,8 +86,6 @@ pub fn encode_spm(
             prev,
             next,
         });
-        offset += len;
-        index += 1;
     }
 
     let mut rev_merge: HashMap<String, (usize, usize)> = HashMap::new();
@@ -218,16 +222,4 @@ fn resegment(
         }
     }
     Ok(())
-}
-
-fn utf8_char_len(b: u8) -> usize {
-    if b < 0x80 {
-        1
-    } else if b < 0xE0 {
-        2
-    } else if b < 0xF0 {
-        3
-    } else {
-        4
-    }
 }

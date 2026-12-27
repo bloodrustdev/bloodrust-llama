@@ -8,7 +8,7 @@ use crate::binary_honesty::verify_binary_honesty;
 use crate::binary_size::measure_disk_footprint;
 use crate::memory::current_peak_rss;
 use crate::mock_engine::simulate_prefill_decode;
-use crate::parity::{run_parity_suite, FIXTURES};
+use crate::parity::FIXTURES;
 use crate::receipt::{format_markdown_table, Receipt};
 use crate::stats::summarize;
 
@@ -46,7 +46,10 @@ pub struct BenchReport {
 pub fn run_bench(config: &BenchConfig) -> BenchReport {
     let honesty = verify_binary_honesty(&config.executable);
     let binary_sizes = measure_disk_footprint(&config.executable);
-    let parity = run_parity_suite(config.logit_tolerance);
+    let parity = crate::parity::run_parity_suite_with_model(
+        config.logit_tolerance,
+        config.model_path.as_deref(),
+    );
 
     let mut cold_samples = Vec::new();
     let mut prefill_samples = Vec::new();
@@ -159,12 +162,19 @@ fn measured_timed_iteration(
     prefill_n: usize,
     decode_n: usize,
 ) -> IterationSample {
+    let cold_start_ms = measure_model_cold_start_ms(model_path);
     let stats = run_engine_bench(model_path, seed, prefill_n, decode_n);
     IterationSample {
-        cold_start_ms: 0.0,
+        cold_start_ms,
         prefill_tok_s: stats.prefill_tok_s,
         decode_tok_s: stats.decode_tok_s,
     }
+}
+
+fn measure_model_cold_start_ms(model_path: &Path) -> f64 {
+    let t0 = Instant::now();
+    let _ = Model::open(model_path);
+    t0.elapsed().as_secs_f64() * 1000.0
 }
 
 fn run_engine_bench(

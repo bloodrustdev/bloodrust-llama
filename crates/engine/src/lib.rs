@@ -11,6 +11,7 @@ mod matvec;
 mod model;
 mod sampler;
 mod scratch;
+mod thread_pool;
 mod weights;
 
 pub use config::{Architecture, ModelConfig};

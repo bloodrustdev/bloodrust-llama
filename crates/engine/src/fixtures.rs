@@ -274,8 +274,8 @@ fn quantize_q4_0_matrix(values: &[f32]) -> Vec<u8> {
         let id = 1.0 / d;
         let mut qs = [0_u8; 16];
         for j in 0..16 {
-            let q0 = (block[2 * j] * id + 8.5).round().clamp(0.0, 15.0) as u8;
-            let q1 = (block[2 * j + 1] * id + 8.5).round().clamp(0.0, 15.0) as u8;
+            let q0 = (block[j] * id + 8.5).round().clamp(0.0, 15.0) as u8;
+            let q1 = (block[j + 16] * id + 8.5).round().clamp(0.0, 15.0) as u8;
             qs[j] = q0 | (q1 << 4);
         }
         let b = BlockQ4_0 {

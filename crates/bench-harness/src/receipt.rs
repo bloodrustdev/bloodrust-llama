@@ -110,6 +110,9 @@ impl Receipt {
             "    \"ok\": {},\n    \"llama_cli_present\": {},",
             self.parity.ok, self.parity.llama_cli_present
         );
+        if let Some(ref note) = self.parity.real_model_parity {
+            let _ = writeln!(out, "    \"real_parity\": \"{}\",", json_escape(note));
+        }
         out.push_str("    \"cases\": [\n");
         for (i, c) in self.parity.cases.iter().enumerate() {
             if i > 0 {
@@ -184,6 +187,9 @@ pub fn format_markdown_table(receipt: &Receipt) -> String {
 
     out.push_str("\n## Parity\n\n");
     let _ = writeln!(out, "- Suite OK: {}", receipt.parity.ok);
+    if let Some(ref note) = receipt.parity.real_model_parity {
+        let _ = writeln!(out, "- Real model parity: {note}");
+    }
     let _ = writeln!(
         out,
         "- llama-cli on PATH: {}",

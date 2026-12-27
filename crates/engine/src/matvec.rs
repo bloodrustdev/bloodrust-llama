@@ -7,40 +7,45 @@ use kernels::dispatch::{
     vec_dot_q8_0_f32,
 };
 
+use crate::error::{EngineError, Result};
+use crate::thread_pool::MatvecThreadPool;
 use crate::weights::WeightMatrix;
 
-pub fn matvec_parallel(matrix: &WeightMatrix<'_>, x: &[f32], out: &mut [f32], threads: usize) {
-    debug_assert_eq!(x.len(), matrix.ncols);
-    debug_assert_eq!(out.len(), matrix.nrows);
-    if threads <= 1 || matrix.nrows < threads * 4 {
-        matrix.matvec_serial(x, out);
-        return;
+pub fn matvec_parallel(
+    pool: &MatvecThreadPool,
+    matrix: &WeightMatrix<'_>,
+    x: &[f32],
+    out: &mut [f32],
+    threads: usize,
+) -> Result<()> {
+    if x.len() != matrix.ncols {
+        return Err(EngineError::InvalidConfig(
+            "matvec: vector length does not match matrix columns",
+        ));
     }
-    std::thread::scope(|scope| {
-        let chunk = matrix.nrows.div_ceil(threads);
-        let out_base = out.as_mut_ptr() as usize;
-        for t in 0..threads {
-            let r0 = t * chunk;
-            if r0 >= matrix.nrows {
-                break;
-            }
-            let r1 = (r0 + chunk).min(matrix.nrows);
-            scope.spawn(move || {
-                // SAFETY: each thread writes a disjoint row range in `out`.
-                let out_ptr = out_base as *mut f32;
-                let slice = unsafe { std::slice::from_raw_parts_mut(out_ptr.add(r0), r1 - r0) };
-                matrix.matvec_rows(x, r0, r1, slice);
-            });
-        }
-    });
+    if out.len() != matrix.nrows {
+        return Err(EngineError::InvalidConfig(
+            "matvec: output length does not match matrix rows",
+        ));
+    }
+    pool.parallel_matvec(matrix, x, out, matrix.nrows, threads);
+    Ok(())
 }
 
 impl WeightMatrix<'_> {
-    pub fn matvec_serial(&self, x: &[f32], out: &mut [f32]) {
+    pub fn matvec_serial(&self, x: &[f32], out: &mut [f32]) -> Result<()> {
+        if x.len() != self.ncols || out.len() != self.nrows {
+            return Err(EngineError::InvalidConfig(
+                "matvec_serial dimension mismatch",
+            ));
+        }
         self.matvec_rows(x, 0, self.nrows, out);
+        Ok(())
     }
 
     pub fn matvec_rows(&self, x: &[f32], row_start: usize, row_end: usize, out: &mut [f32]) {
+        debug_assert_eq!(x.len(), self.ncols);
+        debug_assert_eq!(out.len(), row_end - row_start);
         match self.ty {
             GgmlType::F32 => {
                 let matrix = bytes_as_f32(self.data);
@@ -109,7 +114,7 @@ impl WeightMatrix<'_> {
             }
             other => {
                 let _ = (x, row_start, row_end, out, other);
-                panic!("unsupported weight type in matvec");
+                panic!("unsupported weight type in matvec: {other:?}");
             }
         }
     }

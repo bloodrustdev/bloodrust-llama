@@ -6,7 +6,7 @@ use regex::Regex;
 
 use crate::byte_encoding::{byte_hex_token, byte_to_gpt2_piece, escape_whitespace};
 use crate::error::Result;
-use crate::vocab::{BpeOptions, TokenizerConfig, TokenizerKind};
+use crate::vocab::{BpeOptions, BpePretokenizer, TokenizerConfig, TokenizerKind};
 
 struct Symbol {
     start: usize,
@@ -49,6 +49,15 @@ static GPT2_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:'s|'t|'re|'ve|'m|'ll|'d)|\S+|\s+").expect("gpt2 pretokenizer regex")
 });
 
+static QWEN2_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
+    // Same as llama.cpp `LLAMA_VOCAB_PRE_TYPE_QWEN2` except the negative lookahead
+    // (`\s+(?!\S)`), which the Rust `regex` crate does not implement; `\s+` matches.
+    Regex::new(
+        r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+",
+    )
+    .expect("qwen2 pretokenizer regex")
+});
+
 static NEWLINE_SPLIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[^\n]+|[\n]+").expect("newline pretokenizer regex"));
 
@@ -59,12 +68,19 @@ pub fn encode_bpe(config: &TokenizerConfig, text: &str) -> Result<Vec<u32>> {
         ignore_merges,
         byte_encode,
         escape_whitespaces,
+        pretokenizer,
     } = match &config.kind {
         TokenizerKind::Bpe(b) => b.clone(),
         _ => unreachable!(),
     };
 
-    let words = pretokenize_words(text, byte_encode, escape_whitespaces, &config.byte_to_gpt2);
+    let words = pretokenize_words(
+        text,
+        byte_encode,
+        escape_whitespaces,
+        pretokenizer,
+        &config.byte_to_gpt2,
+    );
     let mut out = Vec::new();
 
     for word in words {
@@ -84,6 +100,7 @@ fn pretokenize_words(
     text: &str,
     byte_encode: bool,
     escape_whitespaces: bool,
+    pretokenizer: BpePretokenizer,
     byte_to_char: &HashMap<u8, char>,
 ) -> Vec<String> {
     if escape_whitespaces {
@@ -94,7 +111,11 @@ fn pretokenize_words(
             .map(|m| m.as_str().to_string())
             .collect();
     }
-    GPT2_SPLIT
+    let regex = match pretokenizer {
+        BpePretokenizer::Qwen2 => &*QWEN2_SPLIT,
+        BpePretokenizer::Gpt2 | BpePretokenizer::NewlineEscaped => &*GPT2_SPLIT,
+    };
+    regex
         .find_iter(text)
         .map(|m| {
             let piece = m.as_str();
@@ -110,16 +131,30 @@ fn pretokenize_words(
         .collect()
 }
 
+#[cfg(test)]
+pub(crate) fn pretokenize_bpe_test(
+    text: &str,
+    pretokenizer: BpePretokenizer,
+    byte_encode: bool,
+) -> Vec<String> {
+    let (byte_to_char, _) = crate::byte_encoding::gpt2_byte_maps();
+    pretokenize_words(text, byte_encode, false, pretokenizer, &byte_to_char)
+}
+
 fn bpe_merge_word(
     word: &str,
     config: &TokenizerConfig,
     merge_ranks: &HashMap<(String, String), usize>,
     byte_encode: bool,
 ) -> Result<Vec<u32>> {
-    let bytes = word.as_bytes();
     if word.is_empty() {
         return Ok(Vec::new());
     }
+    if let Some(id) = config.lookup(word) {
+        return Ok(vec![id]);
+    }
+
+    let bytes = word.as_bytes();
 
     let mut symbols = Vec::new();
     let mut index = 0usize;
