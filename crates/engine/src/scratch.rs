@@ -1,4 +1,4 @@
-use kernels::blocks::{BlockQ8_0, QK8_0};
+use kernels::blocks::{BlockQ8_0, BlockQ8_K, QK8_0, QK_K};
 
 use crate::config::ModelConfig;
 
@@ -21,6 +21,7 @@ pub struct ScratchBuffers {
     pub q_head: Vec<f32>,
     pub k_head: Vec<f32>,
     pub x_q8: Vec<BlockQ8_0>,
+    pub x_q8_k: Vec<BlockQ8_K>,
 }
 
 impl ScratchBuffers {
@@ -55,6 +56,14 @@ impl ScratchBuffers {
                     qs: [0; QK8_0]
                 };
                 (d.max(config.vocab_size).max(ffn) / QK8_0).max(1)
+            ],
+            x_q8_k: vec![
+                BlockQ8_K {
+                    d: 0.0,
+                    qs: [0; QK_K],
+                    bsums: [0; QK_K / 16],
+                };
+                (d.max(config.vocab_size).max(ffn) / QK_K).max(1)
             ],
         }
     }

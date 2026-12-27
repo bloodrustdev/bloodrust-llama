@@ -1,10 +1,10 @@
 //! Four-row cache-tiled matvec (one pass over activation blocks).
 
 use gguf::GgmlType;
-use kernels::blocks::{BlockQ8_0, QK4_0, QK8_0, QK_K};
+use kernels::blocks::{BlockQ8_0, BlockQ8_K, QK4_0, QK8_0, QK_K};
 use kernels::dispatch::{
-    vec_dot_f32, vec_dot_q4_0_f32, vec_dot_q4_0_q8_0, vec_dot_q4_k_f32, vec_dot_q6_k_f32,
-    vec_dot_q8_0_f32,
+    vec_dot_f32, vec_dot_q4_0_f32, vec_dot_q4_0_q8_0, vec_dot_q4_k_f32, vec_dot_q4_k_q8_k,
+    vec_dot_q6_k_f32, vec_dot_q6_k_q8_k, vec_dot_q8_0_f32,
 };
 use kernels::fp16::{bf16_to_f32, f16_to_f32};
 
@@ -40,10 +40,50 @@ pub fn matvec_rows4_q4_q8(
     debug_assert_eq!(x_q8.len(), blocks_per_row);
     let blocks = bytes_as_blocks_q4_0(matrix.data);
     let base = row * blocks_per_row;
+    let mut bi = 0usize;
+    while bi + 2 <= blocks_per_row {
+        let xb0 = &x_q8[bi];
+        let xb1 = &x_q8[bi + 1];
+        for (oi, o) in out.iter_mut().enumerate().take(4) {
+            let row_base = base + oi * blocks_per_row;
+            *o += vec_dot_q4_0_q8_0(&blocks[row_base + bi], xb0);
+            *o += vec_dot_q4_0_q8_0(&blocks[row_base + bi + 1], xb1);
+        }
+        bi += 2;
+    }
+    while bi < blocks_per_row {
+        let xb = &x_q8[bi];
+        for (oi, o) in out.iter_mut().enumerate() {
+            *o += vec_dot_q4_0_q8_0(&blocks[base + oi * blocks_per_row + bi], xb);
+        }
+        bi += 1;
+    }
+}
+
+pub fn matvec_rows4_k_q8(
+    matrix: &WeightMatrix<'_>,
+    x_q8: &[BlockQ8_K],
+    row: usize,
+    out: &mut [f32; 4],
+) {
+    let blocks_per_row = matrix.ncols / QK_K;
+    debug_assert_eq!(x_q8.len(), blocks_per_row);
     for bi in 0..blocks_per_row {
         let xb = &x_q8[bi];
-        for (oi, orow) in (0..4).enumerate() {
-            out[oi] += vec_dot_q4_0_q8_0(&blocks[base + orow * blocks_per_row + bi], xb);
+        match matrix.ty {
+            GgmlType::Q4_K => {
+                let blocks = bytes_as_blocks_q4_k(matrix.data);
+                for (oi, o) in out.iter_mut().enumerate() {
+                    *o += vec_dot_q4_k_q8_k(&blocks[(row + oi) * blocks_per_row + bi], xb);
+                }
+            }
+            GgmlType::Q6_K => {
+                let blocks = bytes_as_blocks_q6_k(matrix.data);
+                for (oi, o) in out.iter_mut().enumerate() {
+                    *o += vec_dot_q6_k_q8_k(&blocks[(row + oi) * blocks_per_row + bi], xb);
+                }
+            }
+            other => panic!("matvec_rows4_k_q8 bad type {other:?}"),
         }
     }
 }
