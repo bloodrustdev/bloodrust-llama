@@ -9,6 +9,7 @@ use kernels::dispatch::{
 use kernels::quantize::quantize_row_q8_0;
 
 use crate::error::{EngineError, Result};
+use crate::matvec_tile::{matvec_rows4, matvec_rows4_q4_q8};
 use crate::thread_pool::MatvecThreadPool;
 use crate::weights::WeightMatrix;
 
@@ -55,6 +56,24 @@ impl WeightMatrix<'_> {
     }
 
     pub fn matvec_rows(&self, x: &[f32], row_start: usize, row_end: usize, out: &mut [f32]) {
+        debug_assert_eq!(x.len(), self.ncols);
+        debug_assert_eq!(out.len(), row_end - row_start);
+        let mut r = row_start;
+        let mut local = 0usize;
+        while r + 4 <= row_end {
+            let mut chunk = [0.0_f32; 4];
+            matvec_rows4(self, x, r, &mut chunk);
+            out[local..local + 4].copy_from_slice(&chunk);
+            r += 4;
+            local += 4;
+        }
+        if r >= row_end {
+            return;
+        }
+        self.matvec_rows_tail(x, r, row_end, &mut out[local..]);
+    }
+
+    fn matvec_rows_tail(&self, x: &[f32], row_start: usize, row_end: usize, out: &mut [f32]) {
         debug_assert_eq!(x.len(), self.ncols);
         debug_assert_eq!(out.len(), row_end - row_start);
         match self.ty {
@@ -215,31 +234,31 @@ pub fn embed_row(matrix: &WeightMatrix<'_>, token_id: u32, out: &mut [f32]) {
     matrix.row_to_f32(token_id as usize, out);
 }
 
-fn bytes_as_f32(data: &[u8]) -> &[f32] {
+pub(crate) fn bytes_as_f32(data: &[u8]) -> &[f32] {
     debug_assert_eq!(data.len() % 4, 0);
     // SAFETY: GGUF f32 tensor bytes are suitably aligned for u8 slice transmutation per row access.
     unsafe { std::slice::from_raw_parts(data.as_ptr() as *const f32, data.len() / 4) }
 }
 
-fn bytes_as_u16(data: &[u8]) -> &[u16] {
+pub(crate) fn bytes_as_u16(data: &[u8]) -> &[u16] {
     debug_assert_eq!(data.len() % 2, 0);
     // SAFETY: GGUF f16/bf16 tensor bytes are read as u16 lanes.
     unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u16, data.len() / 2) }
 }
 
-fn bytes_as_blocks_q4_0(data: &[u8]) -> &[BlockQ4_0] {
+pub(crate) fn bytes_as_blocks_q4_0(data: &[u8]) -> &[BlockQ4_0] {
     let n = data.len() / std::mem::size_of::<BlockQ4_0>();
     // SAFETY: GGUF Q4_0 payload matches `BlockQ4_0` layout.
     unsafe { std::slice::from_raw_parts(data.as_ptr() as *const BlockQ4_0, n) }
 }
 
-fn bytes_as_blocks_q8_0(data: &[u8]) -> &[BlockQ8_0] {
+pub(crate) fn bytes_as_blocks_q8_0(data: &[u8]) -> &[BlockQ8_0] {
     let n = data.len() / std::mem::size_of::<BlockQ8_0>();
     // SAFETY: GGUF Q8_0 payload matches `BlockQ8_0` layout.
     unsafe { std::slice::from_raw_parts(data.as_ptr() as *const BlockQ8_0, n) }
 }
 
-fn bytes_as_blocks_q4_k(data: &[u8]) -> &[BlockQ4_K] {
+pub(crate) fn bytes_as_blocks_q4_k(data: &[u8]) -> &[BlockQ4_K] {
     let n = data.len() / std::mem::size_of::<BlockQ4_K>();
     // SAFETY: GGUF Q4_K payload matches `BlockQ4_K` layout.
     unsafe { std::slice::from_raw_parts(data.as_ptr() as *const BlockQ4_K, n) }
@@ -265,10 +284,20 @@ impl WeightMatrix<'_> {
         debug_assert_eq!(self.ty, GgmlType::Q4_0);
         let blocks_per_row = self.ncols / QK4_0;
         debug_assert_eq!(x_q8.len(), blocks_per_row);
+        let mut r = row_start;
+        let mut local = 0usize;
+        while r + 4 <= row_end {
+            let mut chunk = [0.0_f32; 4];
+            matvec_rows4_q4_q8(self, x_q8, r, &mut chunk);
+            out[local..local + 4].copy_from_slice(&chunk);
+            r += 4;
+            local += 4;
+        }
         let blocks = bytes_as_blocks_q4_0(self.data);
-        for (local, r) in (row_start..row_end).enumerate() {
+        for r in r..row_end {
             let row_blocks = &blocks[r * blocks_per_row..(r + 1) * blocks_per_row];
             out[local] = dot_row_q4_0_q8(row_blocks, x_q8);
+            local += 1;
         }
     }
 }
@@ -308,7 +337,7 @@ fn dot_row_q6_k(blocks: &[BlockQ6_K], x: &[f32]) -> f32 {
     acc
 }
 
-fn bytes_as_blocks_q6_k(data: &[u8]) -> &[BlockQ6_K] {
+pub(crate) fn bytes_as_blocks_q6_k(data: &[u8]) -> &[BlockQ6_K] {
     let n = data.len() / std::mem::size_of::<BlockQ6_K>();
     // SAFETY: GGUF Q6_K payload matches `BlockQ6_K` layout.
     unsafe { std::slice::from_raw_parts(data.as_ptr() as *const BlockQ6_K, n) }

@@ -178,9 +178,19 @@ fn worker_main(inner: Arc<PoolInner>) {
         }
         let job = {
             let mut jobs = inner.jobs.lock().expect("pool jobs");
+            let mut spins = 0_u32;
             while jobs.generation == 0 || jobs.generation == seen_gen {
                 if inner.shutdown.load(Ordering::Acquire) != 0 {
                     return;
+                }
+                if spins < 4096 {
+                    spins += 1;
+                    std::hint::spin_loop();
+                    if let Ok(guard) = inner.jobs.try_lock() {
+                        jobs = guard;
+                        continue;
+                    }
+                    continue;
                 }
                 jobs = inner.work_cv.wait(jobs).expect("pool work wait");
             }

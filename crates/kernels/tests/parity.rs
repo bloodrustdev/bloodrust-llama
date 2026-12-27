@@ -102,6 +102,24 @@ fn simd_scalar_parity_q8_0_edge_lengths() {
 }
 
 #[test]
+fn simd_scalar_parity_q4_0_q8_0() {
+    let w: [f32; QK4_0] = core::array::from_fn(|i| (i as f32 - 12.0) * 0.07);
+    let x: [f32; QK4_0] = core::array::from_fn(|i| (i as f32) * 0.11 - 2.0);
+    let b = quantize_q4_0_block(&w);
+    let mut qb = BlockQ8_0 {
+        d: 0,
+        qs: [0; QK8_0],
+    };
+    quantize_block_q8_0(&x, &mut qb);
+    let scalar = scalar::vec_dot_q4_0_q8_0(&b, &qb);
+    let simd = vec_dot_q4_0_q8_0(&b, &qb);
+    assert!(
+        max_abs_err(scalar, simd) < 1e-5,
+        "scalar={scalar} simd={simd}"
+    );
+}
+
+#[test]
 fn q4_0_q8_0_matches_f32_dot() {
     let w: [f32; QK4_0] = core::array::from_fn(|i| (i as f32 - 12.0) * 0.07);
     let x: [f32; QK4_0] = core::array::from_fn(|i| (i as f32) * 0.11 - 2.0);

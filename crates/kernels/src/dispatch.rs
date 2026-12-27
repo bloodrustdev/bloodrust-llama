@@ -80,7 +80,7 @@ pub fn vec_dot_q6_k_f32(b: &BlockQ6_K, x: &[f32]) -> f32 {
     #[cfg(target_arch = "x86_64")]
     if x86_simd_ready() {
         // SAFETY: CPU features checked above.
-        return unsafe { crate::simd::x86::vec_dot_q6_k_f32_simd(b, x) };
+        return crate::simd::x86::vec_dot_q6_k_f32_simd(b, x);
     }
     scalar::vec_dot_q6_k_f32(b, x)
 }

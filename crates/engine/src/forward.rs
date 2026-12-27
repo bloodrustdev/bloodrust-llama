@@ -84,11 +84,11 @@ impl<'a> InferenceEngine<'a> {
 
         embed_row(&self.weights.token_embd, token_id, &mut self.scratch.x);
 
-        let cfg = self.config.clone();
         let threads = self.threads;
+        let eps = self.config.rms_norm_eps;
 
         for layer_i in 0..self.weights.layers.len() {
-            self.forward_layer(layer_i, pos, &cfg, threads)?;
+            self.forward_layer(layer_i, pos, threads)?;
         }
 
         self.weights
@@ -98,7 +98,7 @@ impl<'a> InferenceEngine<'a> {
             &mut self.scratch.xb,
             &self.scratch.x,
             &self.scratch.norm_weight,
-            cfg.rms_norm_eps,
+            eps,
         );
 
         matvec_parallel(
@@ -114,13 +114,8 @@ impl<'a> InferenceEngine<'a> {
         Ok(&self.scratch.logits)
     }
 
-    fn forward_layer(
-        &mut self,
-        layer_i: usize,
-        pos: usize,
-        cfg: &ModelConfig,
-        threads: usize,
-    ) -> Result<()> {
+    fn forward_layer(&mut self, layer_i: usize, pos: usize, threads: usize) -> Result<()> {
+        let cfg = &self.config;
         let layer = self.weights.layers[layer_i];
         layer
             .attn_norm

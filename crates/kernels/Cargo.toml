@@ -11,7 +11,10 @@ rust-version.workspace = true
 [features]
 default = []
 # Defines C-ABI hook signatures for optional Blood hot kernels (linked by the main crate).
-blood-kernels = []
+blood-kernels = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "1.2", optional = true }
 
 [lints.rust]
 unsafe_code = "allow"
