@@ -116,7 +116,7 @@ fn pad_vec(v: &mut Vec<u8>, alignment: u64) {
     let mis = v.len() as u64 & (alignment - 1);
     if mis != 0 {
         let pad = (alignment - mis) as usize;
-        v.extend(std::iter::repeat_n(0u8, pad));
+        v.extend(std::iter::repeat(0u8).take(pad));
     }
 }
 

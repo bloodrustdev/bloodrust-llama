@@ -75,7 +75,7 @@ fn spm_encode_decode_roundtrip() {
     let (tokens, scores) = hello_world_tokens();
     let types = vec![2, 3, 3];
     let mut types = types;
-    types.extend(std::iter::repeat_n(1, tokens.len() - 3));
+    types.extend(std::iter::repeat(1).take(tokens.len() - 3));
     let bytes = spm_builder(tokens, scores, types).build();
     let model = GgufFile::from_bytes(&bytes).expect("parse fixture");
     let tok = Tokenizer::from_gguf_view(&model).expect("load tokenizer");
