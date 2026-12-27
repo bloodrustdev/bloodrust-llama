@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+use engine::{default_engine_options, GenerateConfig, Model, SamplerConfig};
+
 use crate::binary_honesty::verify_binary_honesty;
 use crate::binary_size::measure_disk_footprint;
 use crate::memory::current_peak_rss;
@@ -17,6 +19,7 @@ pub struct BenchConfig {
     pub runs: usize,
     pub warmup: usize,
     pub logit_tolerance: f32,
+    pub model_path: Option<PathBuf>,
 }
 
 impl Default for BenchConfig {
@@ -26,6 +29,7 @@ impl Default for BenchConfig {
             runs: 5,
             warmup: 1,
             logit_tolerance: 1e-5,
+            model_path: None,
         }
     }
 }
@@ -49,27 +53,45 @@ pub fn run_bench(config: &BenchConfig) -> BenchReport {
     let mut decode_samples = Vec::new();
 
     let fx = &FIXTURES[0];
-    for _ in 0..config.warmup {
-        let _ = timed_iteration(
-            &config.executable,
-            fx.prompt,
-            fx.seed,
-            fx.prefill_tokens,
-            fx.decode_tokens,
-        );
-    }
+    let (prefill_label, decode_label) = if config.model_path.is_some() {
+        ("measured", "measured")
+    } else {
+        ("mock", "mock")
+    };
 
-    for _ in 0..config.runs {
-        let sample = timed_iteration(
-            &config.executable,
-            fx.prompt,
-            fx.seed,
-            fx.prefill_tokens,
-            fx.decode_tokens,
-        );
-        cold_samples.push(sample.cold_start_ms);
-        prefill_samples.push(sample.prefill_tok_s);
-        decode_samples.push(sample.decode_tok_s);
+    if let Some(ref model) = config.model_path {
+        for _ in 0..config.warmup {
+            let _ = measured_timed_iteration(model, fx.seed, fx.prefill_tokens, fx.decode_tokens);
+        }
+        for _ in 0..config.runs {
+            let sample =
+                measured_timed_iteration(model, fx.seed, fx.prefill_tokens, fx.decode_tokens);
+            cold_samples.push(sample.cold_start_ms);
+            prefill_samples.push(sample.prefill_tok_s);
+            decode_samples.push(sample.decode_tok_s);
+        }
+    } else {
+        for _ in 0..config.warmup {
+            let _ = mock_timed_iteration(
+                &config.executable,
+                fx.prompt,
+                fx.seed,
+                fx.prefill_tokens,
+                fx.decode_tokens,
+            );
+        }
+        for _ in 0..config.runs {
+            let sample = mock_timed_iteration(
+                &config.executable,
+                fx.prompt,
+                fx.seed,
+                fx.prefill_tokens,
+                fx.decode_tokens,
+            );
+            cold_samples.push(sample.cold_start_ms);
+            prefill_samples.push(sample.prefill_tok_s);
+            decode_samples.push(sample.decode_tok_s);
+        }
     }
 
     let peak = current_peak_rss().unwrap_or(crate::memory::PeakRss {
@@ -86,8 +108,8 @@ pub fn run_bench(config: &BenchConfig) -> BenchReport {
         decode_tok_s: summarize(&decode_samples),
         runs: config.runs,
         cold_start_label: "measured",
-        prefill_tok_s_label: "mock",
-        decode_tok_s_label: "mock",
+        prefill_tok_s_label: prefill_label,
+        decode_tok_s_label: decode_label,
         honesty,
         parity,
     };
@@ -107,7 +129,7 @@ struct IterationSample {
     decode_tok_s: f64,
 }
 
-fn timed_iteration(
+fn mock_timed_iteration(
     executable: &Path,
     prompt: &str,
     seed: u64,
@@ -124,14 +146,48 @@ fn timed_iteration(
     let _ = simulate_prefill_decode(prompt, seed, prefill_n, decode_n).1;
     let decode_secs = t_decode.elapsed().as_secs_f64().max(1e-9);
 
-    let prefill_tok_s = prefill.len() as f64 / prefill_secs;
-    let decode_tok_s = decode.len() as f64 / decode_secs;
-
     IterationSample {
         cold_start_ms,
-        prefill_tok_s,
-        decode_tok_s,
+        prefill_tok_s: prefill.len() as f64 / prefill_secs,
+        decode_tok_s: decode.len() as f64 / decode_secs,
     }
+}
+
+fn measured_timed_iteration(
+    model_path: &Path,
+    seed: u64,
+    prefill_n: usize,
+    decode_n: usize,
+) -> IterationSample {
+    let stats = run_engine_bench(model_path, seed, prefill_n, decode_n);
+    IterationSample {
+        cold_start_ms: 0.0,
+        prefill_tok_s: stats.prefill_tok_s,
+        decode_tok_s: stats.decode_tok_s,
+    }
+}
+
+fn run_engine_bench(
+    model_path: &Path,
+    seed: u64,
+    prefill_n: usize,
+    decode_n: usize,
+) -> engine::GenerationStats {
+    let model = Model::open(model_path).expect("open gguf model");
+    let mut engine = model
+        .engine(default_engine_options(None, false))
+        .expect("engine");
+    let prompt: Vec<u32> = (0..prefill_n).map(|i| 3 + (i as u32 % 4)).collect();
+    let gen = GenerateConfig {
+        max_tokens: decode_n,
+        add_bos: false,
+        sampler: SamplerConfig {
+            temperature: 0.0,
+            seed,
+            ..SamplerConfig::default()
+        },
+    };
+    engine.generate(&prompt, &gen, |_| {}).stats
 }
 
 fn measure_cold_start_ms(executable: &Path) -> f64 {
