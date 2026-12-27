@@ -30,7 +30,7 @@ unsafe fn dpbusd_epi32(
     // SAFETY: VNNI `vpdpbusd` is available; operands are YMM registers.
     unsafe {
         core::arch::asm!(
-            "vpdpbusd {out}, {a}, {b}",
+            "{{vex}} vpdpbusd {out}, {a}, {b}",
             out = inout(ymm_reg) out,
             a = in(ymm_reg) a,
             b = in(ymm_reg) b,
@@ -430,6 +430,7 @@ unsafe fn q4_k_block_acc(
     acc: &mut core::arch::x86_64::__m256,
     acc_m: &mut core::arch::x86_64::__m128,
     q8_cache: Option<&[core::arch::x86_64::__m256i; 8]>,
+    vnni: bool,
 ) {
     use core::arch::x86_64::*;
     let m4 = _mm256_set1_epi8(0x0f);
@@ -474,8 +475,15 @@ unsafe fn q4_k_block_acc(
             unsafe { _mm256_loadu_si256(q8 as *const __m256i) }
         };
         q8 = q8.add(32);
-        let mut p16l = _mm256_maddubs_epi16(q4l, q8l);
-        p16l = _mm256_madd_epi16(scale_l, p16l);
+        let p16l = if vnni {
+            // SAFETY: caller only sets vnni when AVX-VNNI VEX is available.
+            let p = unsafe { dpbusd_epi32(_mm256_setzero_si256(), q4l, q8l) };
+            _mm256_mullo_epi32(p, _mm256_set1_epi32(scales_u8[2 * j] as i32))
+        } else {
+            let mut p = _mm256_maddubs_epi16(q4l, q8l);
+            p = _mm256_madd_epi16(scale_l, p);
+            p
+        };
         let q8h = if let Some(cache) = q8_cache {
             cache[2 * j + 1]
         } else {
@@ -483,8 +491,15 @@ unsafe fn q4_k_block_acc(
             unsafe { _mm256_loadu_si256(q8 as *const __m256i) }
         };
         q8 = q8.add(32);
-        let mut p16h = _mm256_maddubs_epi16(q4h, q8h);
-        p16h = _mm256_madd_epi16(scale_h, p16h);
+        let p16h = if vnni {
+            // SAFETY: caller only sets vnni when AVX-VNNI VEX is available.
+            let p = unsafe { dpbusd_epi32(_mm256_setzero_si256(), q4h, q8h) };
+            _mm256_mullo_epi32(p, _mm256_set1_epi32(scales_u8[2 * j + 1] as i32))
+        } else {
+            let mut p = _mm256_maddubs_epi16(q4h, q8h);
+            p = _mm256_madd_epi16(scale_h, p);
+            p
+        };
         sumi = _mm256_add_epi32(sumi, _mm256_add_epi32(p16l, p16h));
     }
     *acc = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(sumi), *acc);
@@ -494,13 +509,13 @@ unsafe fn q4_k_block_acc(
 /// Caller must ensure `avx2` and `fma` are enabled.
 #[target_feature(enable = "avx2,fma,f16c")]
 pub unsafe fn vec_dot_q4_k_q8_k(a: &BlockQ4_K, b: &BlockQ8_K) -> f32 {
-    vec_dot_q4_k_q8_k_row(core::slice::from_ref(a), core::slice::from_ref(b))
+    vec_dot_q4_k_q8_k_row(core::slice::from_ref(a), core::slice::from_ref(b), false)
 }
 
 /// # Safety
 /// Caller must ensure `avx2` and `fma` are enabled.
 #[target_feature(enable = "avx2,fma,f16c")]
-pub unsafe fn vec_dot_q4_k_q8_k_row(w: &[BlockQ4_K], x: &[BlockQ8_K]) -> f32 {
+pub unsafe fn vec_dot_q4_k_q8_k_row(w: &[BlockQ4_K], x: &[BlockQ8_K], vnni: bool) -> f32 {
     debug_assert_eq!(w.len(), x.len());
     use core::arch::x86_64::*;
     let mut acc = _mm256_setzero_ps();
@@ -510,7 +525,7 @@ pub unsafe fn vec_dot_q4_k_q8_k_row(w: &[BlockQ4_K], x: &[BlockQ8_K]) -> f32 {
             _mm_prefetch(w.as_ptr().add(i + 1) as *const i8, _MM_HINT_T0);
             _mm_prefetch(x.as_ptr().add(i + 1) as *const i8, _MM_HINT_T0);
         }
-        q4_k_block_acc(&w[i], &x[i], &mut acc, &mut acc_m, None);
+        q4_k_block_acc(&w[i], &x[i], &mut acc, &mut acc_m, None, vnni);
     }
     acc_m = _mm_add_ps(acc_m, _mm_movehl_ps(acc_m, acc_m));
     acc_m = _mm_add_ss(acc_m, _mm_movehdup_ps(acc_m));
@@ -528,6 +543,7 @@ pub unsafe fn gemv_q4_k_q8_k(
     bpr: usize,
     x: &[BlockQ8_K],
     out: &mut [f32],
+    vnni: bool,
 ) {
     debug_assert_eq!(weights.len(), nrows * bpr);
     debug_assert_eq!(x.len(), bpr);
@@ -544,12 +560,13 @@ pub unsafe fn gemv_q4_k_q8_k(
             ],
             x,
             &mut chunk,
+            vnni,
         );
         out[r..r + 4].copy_from_slice(&chunk);
         r += 4;
     }
     while r < nrows {
-        out[r] = vec_dot_q4_k_q8_k_row(&weights[r * bpr..(r + 1) * bpr], x);
+        out[r] = vec_dot_q4_k_q8_k_row(&weights[r * bpr..(r + 1) * bpr], x, vnni);
         r += 1;
     }
 }
@@ -559,7 +576,12 @@ pub unsafe fn gemv_q4_k_q8_k(
 /// # Safety
 /// Caller must ensure `avx2` and `fma` are enabled.
 #[target_feature(enable = "avx2,fma,f16c")]
-pub unsafe fn gemv_q4_k_q8_k_rows4(rows: [&[BlockQ4_K]; 4], x: &[BlockQ8_K], out: &mut [f32; 4]) {
+pub unsafe fn gemv_q4_k_q8_k_rows4(
+    rows: [&[BlockQ4_K]; 4],
+    x: &[BlockQ8_K],
+    out: &mut [f32; 4],
+    vnni: bool,
+) {
     use core::arch::x86_64::*;
     debug_assert!(rows.iter().all(|r| r.len() == x.len()));
     let mut acc = [_mm256_setzero_ps(); 4];
@@ -582,6 +604,7 @@ pub unsafe fn gemv_q4_k_q8_k_rows4(rows: [&[BlockQ4_K]; 4], x: &[BlockQ8_K], out
                 &mut acc[r],
                 &mut acc_m[r],
                 Some(&q8_cache),
+                vnni,
             );
         }
     }
@@ -598,6 +621,7 @@ unsafe fn q6_k_block_sumi(
     w: &BlockQ6_K,
     q8_ptr: *const i8,
     q8_cache: Option<&[core::arch::x86_64::__m256i; 8]>,
+    vnni: bool,
 ) -> core::arch::x86_64::__m256i {
     use core::arch::x86_64::*;
     let m3 = _mm256_set1_epi8(3);
@@ -648,30 +672,59 @@ unsafe fn q6_k_block_sumi(
         q8 = q8.add(32);
         cache_i += 4;
 
-        let mut p16_0 = _mm256_maddubs_epi16(q4_0, q8_0);
-        let mut p16_1 = _mm256_maddubs_epi16(q4_1, q8_1);
-        let mut p16_2 = _mm256_maddubs_epi16(q4_2, q8_2);
-        let mut p16_3 = _mm256_maddubs_epi16(q4_3, q8_3);
+        let (p16_0, p16_1, p16_2, p16_3) = if vnni {
+            // VNNI sums 4 products per i32 lane. Each 32-byte chunk uses two
+            // signed Q6 scales: lanes 0-3 for the first 16 weights, 4-7 for the rest.
+            let scale_pair = |a: i8, b: i8| {
+                _mm256_set_epi32(
+                    b as i32, b as i32, b as i32, b as i32, a as i32, a as i32, a as i32, a as i32,
+                )
+            };
+            // SAFETY: caller only sets vnni when AVX-VNNI VEX is available.
+            let p0 = unsafe { dpbusd_epi32(_mm256_setzero_si256(), q4_0, q8_0) };
+            let p1 = unsafe { dpbusd_epi32(_mm256_setzero_si256(), q4_1, q8_1) };
+            let p2 = unsafe { dpbusd_epi32(_mm256_setzero_si256(), q4_2, q8_2) };
+            let p3 = unsafe { dpbusd_epi32(_mm256_setzero_si256(), q4_3, q8_3) };
+            let s0 = scale_pair(w.scales[is], w.scales[is + 1]);
+            let s1 = scale_pair(w.scales[is + 2], w.scales[is + 3]);
+            let s2 = scale_pair(w.scales[is + 4], w.scales[is + 5]);
+            let s3 = scale_pair(w.scales[is + 6], w.scales[is + 7]);
+            is += 8;
+            (
+                _mm256_mullo_epi32(p0, s0),
+                _mm256_mullo_epi32(p1, s1),
+                _mm256_mullo_epi32(p2, s2),
+                _mm256_mullo_epi32(p3, s3),
+            )
+        } else {
+            let p16_0 = _mm256_maddubs_epi16(q4_0, q8_0);
+            let p16_1 = _mm256_maddubs_epi16(q4_1, q8_1);
+            let p16_2 = _mm256_maddubs_epi16(q4_2, q8_2);
+            let p16_3 = _mm256_maddubs_epi16(q4_3, q8_3);
 
-        let m0 = q6_shuffle_mask(is);
-        let m1 = q6_shuffle_mask(is + 1);
-        let m2 = q6_shuffle_mask(is + 2);
-        let m3s = q6_shuffle_mask(is + 3);
-        // SAFETY: masks are 16 bytes.
-        let scale_0 =
-            unsafe { _mm_shuffle_epi8(scales, _mm_loadu_si128(m0.as_ptr() as *const __m128i)) };
-        let scale_1 =
-            unsafe { _mm_shuffle_epi8(scales, _mm_loadu_si128(m1.as_ptr() as *const __m128i)) };
-        let scale_2 =
-            unsafe { _mm_shuffle_epi8(scales, _mm_loadu_si128(m2.as_ptr() as *const __m128i)) };
-        let scale_3 =
-            unsafe { _mm_shuffle_epi8(scales, _mm_loadu_si128(m3s.as_ptr() as *const __m128i)) };
-        is += 4;
+            let m0 = q6_shuffle_mask(is);
+            let m1 = q6_shuffle_mask(is + 1);
+            let m2 = q6_shuffle_mask(is + 2);
+            let m3s = q6_shuffle_mask(is + 3);
+            // SAFETY: masks are 16 bytes.
+            let scale_0 =
+                unsafe { _mm_shuffle_epi8(scales, _mm_loadu_si128(m0.as_ptr() as *const __m128i)) };
+            let scale_1 =
+                unsafe { _mm_shuffle_epi8(scales, _mm_loadu_si128(m1.as_ptr() as *const __m128i)) };
+            let scale_2 =
+                unsafe { _mm_shuffle_epi8(scales, _mm_loadu_si128(m2.as_ptr() as *const __m128i)) };
+            let scale_3 = unsafe {
+                _mm_shuffle_epi8(scales, _mm_loadu_si128(m3s.as_ptr() as *const __m128i))
+            };
+            is += 4;
 
-        p16_0 = _mm256_madd_epi16(_mm256_cvtepi8_epi16(scale_0), p16_0);
-        p16_1 = _mm256_madd_epi16(_mm256_cvtepi8_epi16(scale_1), p16_1);
-        p16_2 = _mm256_madd_epi16(_mm256_cvtepi8_epi16(scale_2), p16_2);
-        p16_3 = _mm256_madd_epi16(_mm256_cvtepi8_epi16(scale_3), p16_3);
+            (
+                _mm256_madd_epi16(_mm256_cvtepi8_epi16(scale_0), p16_0),
+                _mm256_madd_epi16(_mm256_cvtepi8_epi16(scale_1), p16_1),
+                _mm256_madd_epi16(_mm256_cvtepi8_epi16(scale_2), p16_2),
+                _mm256_madd_epi16(_mm256_cvtepi8_epi16(scale_3), p16_3),
+            )
+        };
 
         sumi = _mm256_add_epi32(sumi, _mm256_add_epi32(p16_0, p16_1));
         sumi = _mm256_add_epi32(sumi, _mm256_add_epi32(p16_2, p16_3));
@@ -683,13 +736,13 @@ unsafe fn q6_k_block_sumi(
 /// Caller must ensure `avx2` and `fma` are enabled.
 #[target_feature(enable = "avx2,fma,f16c")]
 pub unsafe fn vec_dot_q6_k_q8_k(a: &BlockQ6_K, b: &BlockQ8_K) -> f32 {
-    vec_dot_q6_k_q8_k_row(core::slice::from_ref(a), core::slice::from_ref(b))
+    vec_dot_q6_k_q8_k_row(core::slice::from_ref(a), core::slice::from_ref(b), false)
 }
 
 /// # Safety
 /// Caller must ensure `avx2` and `fma` are enabled.
 #[target_feature(enable = "avx2,fma,f16c")]
-pub unsafe fn vec_dot_q6_k_q8_k_row(w: &[BlockQ6_K], x: &[BlockQ8_K]) -> f32 {
+pub unsafe fn vec_dot_q6_k_q8_k_row(w: &[BlockQ6_K], x: &[BlockQ8_K], vnni: bool) -> f32 {
     debug_assert_eq!(w.len(), x.len());
     use core::arch::x86_64::*;
     let mut acc = _mm256_setzero_ps();
@@ -704,7 +757,10 @@ pub unsafe fn vec_dot_q6_k_q8_k_row(w: &[BlockQ6_K], x: &[BlockQ8_K]) -> f32 {
         let scales = unsafe { _mm_loadu_si128(w[i].scales.as_ptr() as *const __m128i) };
         let q8sclsub =
             _mm256_slli_epi32(_mm256_madd_epi16(q8sums, _mm256_cvtepi8_epi16(scales)), 5);
-        let sumi = _mm256_sub_epi32(q6_k_block_sumi(&w[i], x[i].qs.as_ptr(), None), q8sclsub);
+        let sumi = _mm256_sub_epi32(
+            q6_k_block_sumi(&w[i], x[i].qs.as_ptr(), None, vnni),
+            q8sclsub,
+        );
         acc = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(sumi), acc);
     }
     hsum_ps(acc)
@@ -721,6 +777,7 @@ pub unsafe fn gemv_q6_k_q8_k(
     bpr: usize,
     x: &[BlockQ8_K],
     out: &mut [f32],
+    vnni: bool,
 ) {
     debug_assert_eq!(weights.len(), nrows * bpr);
     debug_assert_eq!(x.len(), bpr);
@@ -737,12 +794,13 @@ pub unsafe fn gemv_q6_k_q8_k(
             ],
             x,
             &mut chunk,
+            vnni,
         );
         out[r..r + 4].copy_from_slice(&chunk);
         r += 4;
     }
     while r < nrows {
-        out[r] = vec_dot_q6_k_q8_k_row(&weights[r * bpr..(r + 1) * bpr], x);
+        out[r] = vec_dot_q6_k_q8_k_row(&weights[r * bpr..(r + 1) * bpr], x, vnni);
         r += 1;
     }
 }
@@ -752,7 +810,12 @@ pub unsafe fn gemv_q6_k_q8_k(
 /// # Safety
 /// Caller must ensure `avx2` and `fma` are enabled.
 #[target_feature(enable = "avx2,fma,f16c")]
-pub unsafe fn gemv_q6_k_q8_k_rows4(rows: [&[BlockQ6_K]; 4], x: &[BlockQ8_K], out: &mut [f32; 4]) {
+pub unsafe fn gemv_q6_k_q8_k_rows4(
+    rows: [&[BlockQ6_K]; 4],
+    x: &[BlockQ8_K],
+    out: &mut [f32; 4],
+    vnni: bool,
+) {
     use core::arch::x86_64::*;
     debug_assert!(rows.iter().all(|r| r.len() == x.len()));
     let mut acc = [_mm256_setzero_ps(); 4];
@@ -776,7 +839,7 @@ pub unsafe fn gemv_q6_k_q8_k_rows4(rows: [&[BlockQ6_K]; 4], x: &[BlockQ8_K], out
             let q8sclsub =
                 _mm256_slli_epi32(_mm256_madd_epi16(q8sums, _mm256_cvtepi8_epi16(scales)), 5);
             let sumi = _mm256_sub_epi32(
-                q6_k_block_sumi(&rows[r][i], x[i].qs.as_ptr(), Some(&q8_cache)),
+                q6_k_block_sumi(&rows[r][i], x[i].qs.as_ptr(), Some(&q8_cache), vnni),
                 q8sclsub,
             );
             acc[r] = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(sumi), acc[r]);

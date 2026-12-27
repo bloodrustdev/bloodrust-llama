@@ -203,7 +203,7 @@ pub fn dot_row_q4_k_q8_k(w: &[BlockQ4_K], x: &[BlockQ8_K]) -> f32 {
     #[cfg(target_arch = "x86_64")]
     if x86_simd_ready() {
         // SAFETY: CPU features checked above.
-        return unsafe { crate::simd::x86_quant::vec_dot_q4_k_q8_k_row(w, x) };
+        return unsafe { crate::simd::x86_quant::vec_dot_q4_k_q8_k_row(w, x, x86_vnni_ready()) };
     }
     let mut acc = 0.0_f32;
     for (b, xb) in w.iter().zip(x) {
@@ -216,7 +216,7 @@ pub fn dot_row_q6_k_q8_k(w: &[BlockQ6_K], x: &[BlockQ8_K]) -> f32 {
     #[cfg(target_arch = "x86_64")]
     if x86_simd_ready() {
         // SAFETY: CPU features checked above.
-        return unsafe { crate::simd::x86_quant::vec_dot_q6_k_q8_k_row(w, x) };
+        return unsafe { crate::simd::x86_quant::vec_dot_q6_k_q8_k_row(w, x, x86_vnni_ready()) };
     }
     let mut acc = 0.0_f32;
     for (b, xb) in w.iter().zip(x) {
@@ -236,7 +236,7 @@ pub fn gemv_q4_k_q8_k(
     if x86_simd_ready() {
         // SAFETY: CPU features checked above.
         unsafe {
-            crate::simd::x86_quant::gemv_q4_k_q8_k(weights, nrows, bpr, x, out);
+            crate::simd::x86_quant::gemv_q4_k_q8_k(weights, nrows, bpr, x, out, x86_vnni_ready());
         }
         return;
     }
@@ -256,7 +256,7 @@ pub fn gemv_q6_k_q8_k(
     if x86_simd_ready() {
         // SAFETY: CPU features checked above.
         unsafe {
-            crate::simd::x86_quant::gemv_q6_k_q8_k(weights, nrows, bpr, x, out);
+            crate::simd::x86_quant::gemv_q6_k_q8_k(weights, nrows, bpr, x, out, x86_vnni_ready());
         }
         return;
     }
@@ -270,7 +270,7 @@ pub fn gemv_q4_k_q8_k_rows4(rows: [&[BlockQ4_K]; 4], x: &[BlockQ8_K], out: &mut 
     if x86_simd_ready() {
         // SAFETY: CPU features checked above.
         unsafe {
-            crate::simd::x86_quant::gemv_q4_k_q8_k_rows4(rows, x, out);
+            crate::simd::x86_quant::gemv_q4_k_q8_k_rows4(rows, x, out, x86_vnni_ready());
         }
         return;
     }
@@ -284,7 +284,7 @@ pub fn gemv_q6_k_q8_k_rows4(rows: [&[BlockQ6_K]; 4], x: &[BlockQ8_K], out: &mut 
     if x86_simd_ready() {
         // SAFETY: CPU features checked above.
         unsafe {
-            crate::simd::x86_quant::gemv_q6_k_q8_k_rows4(rows, x, out);
+            crate::simd::x86_quant::gemv_q6_k_q8_k_rows4(rows, x, out, x86_vnni_ready());
         }
         return;
     }

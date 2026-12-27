@@ -93,9 +93,8 @@ pub fn matvec_fused_parallel(
         }
     }
     if !same_ty {
-        // Mixed quant types (common in Q4_K_M): still share one activation, but
-        // Q4_K uses Q8_K while a lone Q4_0 sibling would need Q8_0. Dispatch each
-        // matrix; Q4_K and Q6_K share Q8_K so quantize once when every matrix is K-quant.
+        // Mixed quant types (common in Q4_K_M): quantize once, then fuse every
+        // consecutive run of identical types so Q+K still share one dispatch.
         let all_k = matrices
             .iter()
             .all(|m| matches!(m.ty, GgmlType::Q4_K | GgmlType::Q6_K));
@@ -107,8 +106,31 @@ pub fn matvec_fused_parallel(
                 ));
             }
             quantize_row_q8_k(x, &mut x_q8_k[..nblocks]);
-            for (m, o) in matrices.iter().zip(outs.iter_mut()) {
-                pool.parallel_matvec_k_q8(m, &x_q8_k[..nblocks], o, m.nrows, threads);
+            let mut i = 0usize;
+            while i < matrices.len() {
+                let mut j = i + 1;
+                while j < matrices.len() && matrices[j].ty == matrices[i].ty {
+                    j += 1;
+                }
+                if j == i + 1 {
+                    pool.parallel_matvec_k_q8(
+                        matrices[i],
+                        &x_q8_k[..nblocks],
+                        outs[i],
+                        matrices[i].nrows,
+                        threads,
+                    );
+                } else {
+                    dispatch_fused_k(
+                        pool,
+                        &matrices[i..j],
+                        &mut outs[i..j],
+                        x_q8_k.as_ptr() as usize,
+                        nblocks,
+                        threads,
+                    );
+                }
+                i = j;
             }
             return Ok(());
         }
@@ -119,8 +141,12 @@ pub fn matvec_fused_parallel(
     }
     let ty = matrices[0].ty;
 
-    let mut out_ptrs: Vec<*mut f32> = outs.iter_mut().map(|o| o.as_mut_ptr()).collect();
-    let out_lens: Vec<usize> = outs.iter().map(|o| o.len()).collect();
+    let mut out_ptrs = [std::ptr::null_mut(); 3];
+    let mut out_lens = [0usize; 3];
+    for (i, o) in outs.iter_mut().enumerate() {
+        out_ptrs[i] = o.as_mut_ptr();
+        out_lens[i] = o.len();
+    }
     let job_kind = MatvecThreadPool::job_kind_for(ty);
     match ty {
         GgmlType::Q4_0 => {
@@ -131,8 +157,8 @@ pub fn matvec_fused_parallel(
             quantize_row_q8_0(x, &mut x_q8[..nblocks]);
             pool.parallel_matvec_fused(
                 matrices,
-                &mut out_ptrs,
-                &out_lens,
+                &mut out_ptrs[..matrices.len()],
+                &out_lens[..matrices.len()],
                 0,
                 0,
                 x_q8.as_ptr() as usize,
@@ -151,8 +177,8 @@ pub fn matvec_fused_parallel(
             quantize_row_q8_k(x, &mut x_q8_k[..nblocks]);
             pool.parallel_matvec_fused(
                 matrices,
-                &mut out_ptrs,
-                &out_lens,
+                &mut out_ptrs[..matrices.len()],
+                &out_lens[..matrices.len()],
                 0,
                 0,
                 x_q8_k.as_ptr() as usize,
@@ -164,8 +190,8 @@ pub fn matvec_fused_parallel(
         _ => {
             pool.parallel_matvec_fused(
                 matrices,
-                &mut out_ptrs,
-                &out_lens,
+                &mut out_ptrs[..matrices.len()],
+                &out_lens[..matrices.len()],
                 x.as_ptr() as usize,
                 x.len(),
                 0,
@@ -176,6 +202,33 @@ pub fn matvec_fused_parallel(
         }
     }
     Ok(())
+}
+
+fn dispatch_fused_k(
+    pool: &MatvecThreadPool,
+    matrices: &[&WeightMatrix<'_>],
+    outs: &mut [&mut [f32]],
+    x_q8_ptr: usize,
+    nblocks: usize,
+    threads: usize,
+) {
+    let mut out_ptrs = [std::ptr::null_mut(); 3];
+    let mut out_lens = [0usize; 3];
+    for (i, o) in outs.iter_mut().enumerate() {
+        out_ptrs[i] = o.as_mut_ptr();
+        out_lens[i] = o.len();
+    }
+    pool.parallel_matvec_fused(
+        matrices,
+        &mut out_ptrs[..matrices.len()],
+        &out_lens[..matrices.len()],
+        0,
+        0,
+        x_q8_ptr,
+        nblocks,
+        MatvecThreadPool::job_kind_for(matrices[0].ty),
+        threads,
+    );
 }
 
 impl WeightMatrix<'_> {
