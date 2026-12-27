@@ -10,7 +10,7 @@ rust-version.workspace = true
 
 [dependencies]
 gguf = { path = "../gguf" }
-regex = "1.10.6"
+regex = { version = "1.10.6", features = ["unicode-perl"] }
 thiserror = "2"
 
 [dev-dependencies]

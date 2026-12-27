@@ -74,7 +74,29 @@ fn cmd_info(args: &mut impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
+const BENCH_HELP: &str = "bench: benchmark and parity receipt harness
+
+USAGE:
+    bloodrust-llama bench [OPTIONS]
+
+OPTIONS:
+    --model <PATH.gguf>   Timed inference against a GGUF model (measured tok/s)
+    --binary <PATH>       Executable for honesty/size (default: release or current exe)
+    --runs <N>            Timed iterations after warmup (default: 5)
+    --warmup <N>          Warmup iterations (default: 1)
+    --json                Print JSON receipt
+    --markdown            Print Markdown receipt
+    --parity-only         Golden / llama.cpp mock parity only
+    --verify-honesty      Verify PIE and unwind tables, then exit
+    --help                Print this help
+";
+
 fn run_bench_command(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{BENCH_HELP}");
+        return ExitCode::SUCCESS;
+    }
+
     let mut binary: Option<PathBuf> = None;
     let mut runs: usize = 5;
     let mut warmup: usize = 1;

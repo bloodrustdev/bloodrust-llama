@@ -28,8 +28,8 @@ fn quantize_q4_0_block(weights: &[f32; QK4_0]) -> BlockQ4_0 {
     let id = 1.0 / d;
     let mut qs = [0_u8; 16];
     for j in 0..16 {
-        let q0 = (weights[2 * j] * id + 8.5).round().clamp(0.0, 15.0) as u8;
-        let q1 = (weights[2 * j + 1] * id + 8.5).round().clamp(0.0, 15.0) as u8;
+        let q0 = (weights[j] * id + 8.5).round().clamp(0.0, 15.0) as u8;
+        let q1 = (weights[j + 16] * id + 8.5).round().clamp(0.0, 15.0) as u8;
         qs[j] = q0 | (q1 << 4);
     }
     BlockQ4_0 {

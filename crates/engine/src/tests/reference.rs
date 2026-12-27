@@ -5,6 +5,7 @@ use kernels::transform::{grouped_query_attention_step, rmsnorm, rope_inplace, sw
 
 use crate::config::ModelConfig;
 use crate::matvec::matvec_parallel;
+use crate::thread_pool::MatvecThreadPool;
 use crate::weights::ModelWeights;
 
 pub fn forward_reference(
@@ -28,13 +29,14 @@ pub fn forward_reference(
     let mut kcache = vec![0.0_f32; (pos + 1) * config.head_count_kv * config.head_dim];
     let mut vcache = vec![0.0_f32; (pos + 1) * config.head_count_kv * config.head_dim];
     let mut scores = vec![0.0_f32; pos + 1];
+    let pool = MatvecThreadPool::new(1);
 
     for layer in &weights.layers {
         layer.attn_norm.copy_norm_weights(&mut norm_w);
         rmsnorm(&mut xb, &x, &norm_w, config.rms_norm_eps);
-        matvec_parallel(&layer.attn_q, &xb, &mut q, 1);
-        matvec_parallel(&layer.attn_k, &xb, &mut k, 1);
-        matvec_parallel(&layer.attn_v, &xb, &mut v, 1);
+        matvec_parallel(&pool, &layer.attn_q, &xb, &mut q, 1).unwrap();
+        matvec_parallel(&pool, &layer.attn_k, &xb, &mut k, 1).unwrap();
+        matvec_parallel(&pool, &layer.attn_v, &xb, &mut v, 1).unwrap();
         if config.qk_norm {
             if let Some(ref wq) = layer.attn_q_norm {
                 apply_qk_norm(
@@ -81,16 +83,16 @@ pub fn forward_reference(
             scale,
             &mut scores,
         );
-        matvec_parallel(&layer.attn_output, &attn, &mut xb2, 1);
+        matvec_parallel(&pool, &layer.attn_output, &attn, &mut xb2, 1).unwrap();
         for i in 0..config.embedding_length {
             x[i] += xb2[i];
         }
         layer.ffn_norm.copy_norm_weights(&mut norm_w);
         rmsnorm(&mut xb, &x, &norm_w, config.rms_norm_eps);
-        matvec_parallel(&layer.ffn_gate, &xb, &mut gate, 1);
-        matvec_parallel(&layer.ffn_up, &xb, &mut up, 1);
+        matvec_parallel(&pool, &layer.ffn_gate, &xb, &mut gate, 1).unwrap();
+        matvec_parallel(&pool, &layer.ffn_up, &xb, &mut up, 1).unwrap();
         swiglu_inplace(&mut gate, &up);
-        matvec_parallel(&layer.ffn_down, &gate, &mut xb2, 1);
+        matvec_parallel(&pool, &layer.ffn_down, &gate, &mut xb2, 1).unwrap();
         for i in 0..config.embedding_length {
             x[i] += xb2[i];
         }
@@ -99,7 +101,7 @@ pub fn forward_reference(
     weights.output_norm.copy_norm_weights(&mut norm_w);
     rmsnorm(&mut xb, &x, &norm_w, config.rms_norm_eps);
     let mut logits = vec![0.0_f32; config.vocab_size];
-    matvec_parallel(&weights.output, &xb, &mut logits, 1);
+    matvec_parallel(&pool, &weights.output, &xb, &mut logits, 1).unwrap();
     logits
 }
 

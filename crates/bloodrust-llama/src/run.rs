@@ -25,7 +25,11 @@ pub fn run(path: &Path, opts: &RunOptions) -> io::Result<()> {
     let gguf = GgufFile::open(path).map_err(io_err)?;
     let tok = Tokenizer::from_gguf(&gguf).map_err(io_err)?;
 
-    let add_bos = !opts.no_bos;
+    let add_bos = if opts.no_bos {
+        false
+    } else {
+        tok.config().add_bos
+    };
     let prompt_tokens = tok.encode(&opts.prompt, add_bos).map_err(io_err)?;
 
     let eng_opts = default_engine_options(opts.threads, opts.fp16_kv);

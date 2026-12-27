@@ -45,11 +45,11 @@ pub unsafe fn vec_dot_q4_0_f32(b: &BlockQ4_0, x: &[f32]) -> f32 {
         let mut xx = [0.0_f32; 8];
         for k in 0..4 {
             let q = b.qs[j + k];
-            wx[2 * k] = (q & 0x0f) as f32 - 8.0;
-            wx[2 * k + 1] = (q >> 4) as f32 - 8.0;
-            let base = 2 * (j + k);
-            xx[2 * k] = x[base];
-            xx[2 * k + 1] = x[base + 1];
+            wx[k] = (q & 0x0f) as f32 - 8.0;
+            wx[k + 4] = (q >> 4) as f32 - 8.0;
+            let idx = j + k;
+            xx[k] = x[idx];
+            xx[k + 4] = x[idx + 16];
         }
         let vw = unsafe { _mm256_loadu_ps(wx.as_ptr()) };
         let vx = unsafe { _mm256_loadu_ps(xx.as_ptr()) };

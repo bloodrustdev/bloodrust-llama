@@ -38,7 +38,7 @@ pub unsafe fn vec_dot_q4_0_f32(b: &BlockQ4_0, x: &[f32]) -> f32 {
         let q = b.qs[j];
         let v0 = (q & 0x0f) as f32 - 8.0;
         let v1 = (q >> 4) as f32 - 8.0;
-        acc += v0 * x[2 * j] + v1 * x[2 * j + 1];
+        acc += v0 * x[j] + v1 * x[j + 16];
     }
     acc * d
 }

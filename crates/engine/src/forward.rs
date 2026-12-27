@@ -5,6 +5,7 @@ use crate::config::ModelConfig;
 use crate::error::{EngineError, Result};
 use crate::matvec::{embed_row, matvec_parallel};
 use crate::scratch::ScratchBuffers;
+use crate::thread_pool::MatvecThreadPool;
 use crate::weights::ModelWeights;
 
 pub struct EngineOptions {
@@ -30,6 +31,7 @@ pub struct InferenceEngine<'a> {
     kv: KvCache,
     scratch: ScratchBuffers,
     threads: usize,
+    pool: MatvecThreadPool,
 }
 
 impl<'a> InferenceEngine<'a> {
@@ -41,13 +43,16 @@ impl<'a> InferenceEngine<'a> {
             config.context_length,
             opts.fp16_kv,
         );
+        let threads = opts.threads.max(1);
         let scratch = ScratchBuffers::new(&config);
+        let pool = MatvecThreadPool::new(threads);
         Self {
             config,
             weights,
             kv,
             scratch,
-            threads: opts.threads.max(1),
+            threads,
+            pool,
         }
     }
 
@@ -97,11 +102,12 @@ impl<'a> InferenceEngine<'a> {
         );
 
         matvec_parallel(
+            &self.pool,
             &self.weights.output,
             &self.scratch.xb,
             &mut self.scratch.logits,
             threads,
-        );
+        )?;
 
         self.kv.advance_token();
         Ok(&self.scratch.logits)
@@ -126,23 +132,26 @@ impl<'a> InferenceEngine<'a> {
         );
 
         matvec_parallel(
+            &self.pool,
             &layer.attn_q,
             &self.scratch.xb,
             &mut self.scratch.q,
             threads,
-        );
+        )?;
         matvec_parallel(
+            &self.pool,
             &layer.attn_k,
             &self.scratch.xb,
             &mut self.scratch.k,
             threads,
-        );
+        )?;
         matvec_parallel(
+            &self.pool,
             &layer.attn_v,
             &self.scratch.xb,
             &mut self.scratch.v,
             threads,
-        );
+        )?;
 
         if cfg.qk_norm {
             if let Some(wq) = layer.attn_q_norm {
@@ -189,20 +198,23 @@ impl<'a> InferenceEngine<'a> {
         let attn_scratch = &mut self.scratch.attn_scores[..seq_len];
 
         let kv_dim = cfg.head_count_kv * cfg.head_dim;
+        let v_dim = cfg.head_count_kv * cfg.value_head_dim;
         let prefix = cache_pos * kv_dim;
+        let v_prefix = cache_pos * v_dim;
         if cache_pos > 0 {
             self.kv
                 .layer_k_f32_scratch(layer_i, &mut self.scratch.kv_k[..prefix]);
             self.kv
-                .layer_v_f32_scratch(layer_i, &mut self.scratch.kv_v[..prefix]);
+                .layer_v_f32_scratch(layer_i, &mut self.scratch.kv_v[..v_prefix]);
         }
         self.scratch.kv_k[prefix..prefix + kv_dim].copy_from_slice(&self.scratch.k);
-        self.scratch.kv_v[prefix..prefix + kv_dim].copy_from_slice(&self.scratch.v);
+        self.scratch.kv_v[v_prefix..v_prefix + v_dim].copy_from_slice(&self.scratch.v);
+        debug_assert_eq!(cfg.value_head_dim, cfg.head_dim);
         grouped_query_attention_step(
             &mut self.scratch.attn,
             &self.scratch.q,
             &self.scratch.kv_k[..seq_len * kv_dim],
-            &self.scratch.kv_v[..seq_len * kv_dim],
+            &self.scratch.kv_v[..seq_len * v_dim],
             cache_pos,
             cfg.head_count,
             cfg.head_count_kv,
@@ -212,11 +224,12 @@ impl<'a> InferenceEngine<'a> {
         );
 
         matvec_parallel(
+            &self.pool,
             &layer.attn_output,
             &self.scratch.attn,
             &mut self.scratch.xb2,
             threads,
-        );
+        )?;
         for i in 0..cfg.embedding_length {
             self.scratch.x[i] += self.scratch.xb2[i];
         }
@@ -232,24 +245,27 @@ impl<'a> InferenceEngine<'a> {
         );
 
         matvec_parallel(
+            &self.pool,
             &layer.ffn_gate,
             &self.scratch.xb,
             &mut self.scratch.gate,
             threads,
-        );
+        )?;
         matvec_parallel(
+            &self.pool,
             &layer.ffn_up,
             &self.scratch.xb,
             &mut self.scratch.up,
             threads,
-        );
+        )?;
         swiglu_inplace(&mut self.scratch.gate, &self.scratch.up);
         matvec_parallel(
+            &self.pool,
             &layer.ffn_down,
             &self.scratch.gate,
             &mut self.scratch.xb2,
             threads,
-        );
+        )?;
         for i in 0..cfg.embedding_length {
             self.scratch.x[i] += self.scratch.xb2[i];
         }
