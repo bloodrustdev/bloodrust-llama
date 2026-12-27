@@ -48,6 +48,12 @@ pub fn run(path: &std::path::Path) -> io::Result<()> {
             format_int(t.elements)
         )?;
     }
+    writeln!(
+        w,
+        "cpu kernels: q4_0 block {} B (crate kernels v{})",
+        core::mem::size_of::<kernels::BlockQ4_0>(),
+        env!("CARGO_PKG_VERSION")
+    )?;
     Ok(())
 }
 

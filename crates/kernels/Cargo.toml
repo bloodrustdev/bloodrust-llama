@@ -1,0 +1,17 @@
+[package]
+name = "kernels"
+description = "CPU quantized inference kernels and transformer primitives for bloodrust-llama"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Defines C-ABI hook signatures for optional Blood hot kernels (linked by the main crate).
+blood-kernels = []
+
+[lints.rust]
+unsafe_code = "allow"

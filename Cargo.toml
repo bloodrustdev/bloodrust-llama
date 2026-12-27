@@ -3,6 +3,7 @@ members = [
     "crates/bench-harness",
     "crates/bloodrust-llama",
     "crates/gguf",
+    "crates/kernels",
     "crates/tokenizer",
 ]
 resolver = "2"
