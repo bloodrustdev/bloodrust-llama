@@ -15,3 +15,4 @@ blood-kernels = []
 
 [dependencies]
 gguf = { path = "../gguf" }
+bench-harness = { path = "../bench-harness" }

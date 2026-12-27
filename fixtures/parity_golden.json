@@ -1,0 +1,36 @@
+{
+  "schema": "bloodrust-llama.parity_golden.v1",
+  "mode": "greedy_temperature_0",
+  "fixtures": [
+    {
+      "name": "short_greeting",
+      "seed": 85433453,
+      "prompt": "Hello, bloodrust-llama.",
+      "prefill_tokens": 6,
+      "decode_tokens": 4,
+      "expected_prefill": [29519, 65495, 50194, 21228, 61745, 62364],
+      "expected_decode": [63642, 60714, 21622, 60045],
+      "logit_tolerance": 1e-5
+    },
+    {
+      "name": "parity_seed_2",
+      "seed": 99,
+      "prompt": "The quick brown fox",
+      "prefill_tokens": 8,
+      "decode_tokens": 6,
+      "expected_prefill": [39299, 60427, 13597, 42379, 44125, 11016, 7950, 35505],
+      "expected_decode": [25336, 49644, 18008, 18254, 29587, 17282],
+      "logit_tolerance": 1e-5
+    },
+    {
+      "name": "parity_seed_3",
+      "seed": 7777,
+      "prompt": "2+2=",
+      "prefill_tokens": 5,
+      "decode_tokens": 8,
+      "expected_prefill": [3400, 9997, 27620, 29706, 24756],
+      "expected_decode": [57398, 42016, 61476, 35101, 51130, 44485, 59332, 8932],
+      "logit_tolerance": 1e-5
+    }
+  ]
+}

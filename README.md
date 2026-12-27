@@ -6,7 +6,7 @@ https://bloodrust.dev
 
 ## Status
 
-Phase 1 scaffold. The `info`, `tokenize`, `generate` and `bench` subcommands are stubs. No inference path is implemented yet, and no performance claim is made.
+Phase 1 scaffold. `bench` runs the honest 3-number receipt harness, binary honesty checks, and golden or llama.cpp parity. The `info`, `tokenize` and `generate` subcommands remain stubs. No GGUF inference path is implemented yet, and no end-to-end model performance claim is made.
 
 ## What it is
 

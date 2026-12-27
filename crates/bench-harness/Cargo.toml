@@ -1,0 +1,11 @@
+[package]
+name = "bench-harness"
+description = "Parity verification and honest 3-number benchmark receipt harness for bloodrust-llama"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+
+[dependencies]
