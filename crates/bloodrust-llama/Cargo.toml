@@ -1,0 +1,16 @@
+[package]
+name = "bloodrust-llama"
+description = "Extreme-performance LLM inference engine in bloodrust. https://bloodrust.dev"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Optional Blood hot kernels linked over the standard C ABI, oracle-verified against the Rust implementation.
+blood-kernels = []
+
+[dependencies]

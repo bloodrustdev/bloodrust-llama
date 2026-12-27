@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/bloodrust-llama"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/cargopete/bloodrust-llama"
+homepage = "https://bloodrust.dev"
+rust-version = "1.81"
+
+# Release builds use ThinLTO and one codegen unit.
+# PIE, unwind tables and the standard C ABI stay at their defaults: speed is never
+# bought by dropping them. Do not set panic = "abort" or disable PIE here.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
