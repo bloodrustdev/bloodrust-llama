@@ -3,7 +3,7 @@
 use gguf::GgufFileView;
 use kernels::transform::{grouped_query_attention_step, rmsnorm, rope_inplace, swiglu_inplace};
 
-use kernels::blocks::{BlockQ8_0, QK8_0};
+use kernels::blocks::{BlockQ8_0, BlockQ8_K, QK8_0, QK_K};
 
 use crate::config::ModelConfig;
 use crate::matvec::matvec_parallel;
@@ -37,15 +37,23 @@ pub fn forward_reference(
             d: 0,
             qs: [0; QK8_0]
         };
-        (config.embedding_length / QK8_0).max(1)
+        (config.embedding_length.max(config.vocab_size) / QK8_0).max(1)
+    ];
+    let mut x_q8_k = vec![
+        BlockQ8_K {
+            d: 0.0,
+            qs: [0; QK_K],
+            bsums: [0; QK_K / 16],
+        };
+        (config.embedding_length.max(config.vocab_size) / QK_K).max(1)
     ];
 
     for layer in &weights.layers {
         layer.attn_norm.copy_norm_weights(&mut norm_w);
         rmsnorm(&mut xb, &x, &norm_w, config.rms_norm_eps);
-        matvec_parallel(&pool, &layer.attn_q, &xb, &mut x_q8, &mut q, 1).unwrap();
-        matvec_parallel(&pool, &layer.attn_k, &xb, &mut x_q8, &mut k, 1).unwrap();
-        matvec_parallel(&pool, &layer.attn_v, &xb, &mut x_q8, &mut v, 1).unwrap();
+        matvec_parallel(&pool, &layer.attn_q, &xb, &mut x_q8, &mut x_q8_k, &mut q, 1).unwrap();
+        matvec_parallel(&pool, &layer.attn_k, &xb, &mut x_q8, &mut x_q8_k, &mut k, 1).unwrap();
+        matvec_parallel(&pool, &layer.attn_v, &xb, &mut x_q8, &mut x_q8_k, &mut v, 1).unwrap();
         if config.qk_norm {
             if let Some(ref wq) = layer.attn_q_norm {
                 apply_qk_norm(
@@ -92,16 +100,52 @@ pub fn forward_reference(
             scale,
             &mut scores,
         );
-        matvec_parallel(&pool, &layer.attn_output, &attn, &mut x_q8, &mut xb2, 1).unwrap();
+        matvec_parallel(
+            &pool,
+            &layer.attn_output,
+            &attn,
+            &mut x_q8,
+            &mut x_q8_k,
+            &mut xb2,
+            1,
+        )
+        .unwrap();
         for i in 0..config.embedding_length {
             x[i] += xb2[i];
         }
         layer.ffn_norm.copy_norm_weights(&mut norm_w);
         rmsnorm(&mut xb, &x, &norm_w, config.rms_norm_eps);
-        matvec_parallel(&pool, &layer.ffn_gate, &xb, &mut x_q8, &mut gate, 1).unwrap();
-        matvec_parallel(&pool, &layer.ffn_up, &xb, &mut x_q8, &mut up, 1).unwrap();
+        matvec_parallel(
+            &pool,
+            &layer.ffn_gate,
+            &xb,
+            &mut x_q8,
+            &mut x_q8_k,
+            &mut gate,
+            1,
+        )
+        .unwrap();
+        matvec_parallel(
+            &pool,
+            &layer.ffn_up,
+            &xb,
+            &mut x_q8,
+            &mut x_q8_k,
+            &mut up,
+            1,
+        )
+        .unwrap();
         swiglu_inplace(&mut gate, &up);
-        matvec_parallel(&pool, &layer.ffn_down, &gate, &mut x_q8, &mut xb2, 1).unwrap();
+        matvec_parallel(
+            &pool,
+            &layer.ffn_down,
+            &gate,
+            &mut x_q8,
+            &mut x_q8_k,
+            &mut xb2,
+            1,
+        )
+        .unwrap();
         for i in 0..config.embedding_length {
             x[i] += xb2[i];
         }
@@ -110,7 +154,16 @@ pub fn forward_reference(
     weights.output_norm.copy_norm_weights(&mut norm_w);
     rmsnorm(&mut xb, &x, &norm_w, config.rms_norm_eps);
     let mut logits = vec![0.0_f32; config.vocab_size];
-    matvec_parallel(&pool, &weights.output, &xb, &mut x_q8, &mut logits, 1).unwrap();
+    matvec_parallel(
+        &pool,
+        &weights.output,
+        &xb,
+        &mut x_q8,
+        &mut x_q8_k,
+        &mut logits,
+        1,
+    )
+    .unwrap();
     logits
 }
 

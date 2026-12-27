@@ -8,6 +8,7 @@ mod error;
 mod forward;
 mod generate;
 mod matvec;
+mod matvec_tile;
 mod model;
 mod sampler;
 mod scratch;

@@ -86,7 +86,7 @@ pub fn vec_dot_q6_k_f32(b: &BlockQ6_K, x: &[f32]) -> f32 {
 }
 
 #[inline]
-fn q6_q(ql: u8, qh: u8, shift: u32) -> i32 {
+pub fn q6_q(ql: u8, qh: u8, shift: u32) -> i32 {
     let lo = (if shift >= 4 { ql >> 4 } else { ql & 0x0f }) as i32;
     let hi = ((qh >> shift) & 3) as i32;
     (lo | (hi << 4)) - 32

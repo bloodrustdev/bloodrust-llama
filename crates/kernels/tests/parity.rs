@@ -1,11 +1,12 @@
-use kernels::blocks::{BlockQ4_0, BlockQ4_K, BlockQ6_K, BlockQ8_0, QK4_0, QK8_0, QK_K};
+use kernels::blocks::{BlockQ4_0, BlockQ4_K, BlockQ6_K, BlockQ8_0, BlockQ8_K, QK4_0, QK8_0, QK_K};
 use kernels::dequant::{dequant_q4_0, dequant_q4_k, dequant_q6_k, dequant_q8_0, vec_dot_f32};
 use kernels::dispatch::{
     matvec_q4_0, vec_dot_f32 as vec_dot_f32_disp, vec_dot_q4_0_f32, vec_dot_q4_0_q8_0,
-    vec_dot_q4_k_f32, vec_dot_q6_k_f32, vec_dot_q8_0_f32,
+    vec_dot_q4_k_f32, vec_dot_q4_k_q8_k, vec_dot_q6_k_f32, vec_dot_q6_k_q8_k, vec_dot_q8_0_f32,
 };
 use kernels::fp16::{bf16_to_f32, f16_to_f32, f32_to_bf16, f32_to_f16};
 use kernels::kv_cache::KvCache;
+use kernels::q8_k::{self, quantize_row_q8_k};
 use kernels::quantize::quantize_block_q8_0;
 use kernels::scalar::{self, matvec_bf16, matvec_f16, matvec_f32, matvec_q4_k, matvec_q6_k};
 use kernels::transform::{
@@ -102,6 +103,24 @@ fn simd_scalar_parity_q8_0_edge_lengths() {
 }
 
 #[test]
+fn simd_scalar_parity_q4_0_q8_0() {
+    let w: [f32; QK4_0] = core::array::from_fn(|i| (i as f32 - 12.0) * 0.07);
+    let x: [f32; QK4_0] = core::array::from_fn(|i| (i as f32) * 0.11 - 2.0);
+    let b = quantize_q4_0_block(&w);
+    let mut qb = BlockQ8_0 {
+        d: 0,
+        qs: [0; QK8_0],
+    };
+    quantize_block_q8_0(&x, &mut qb);
+    let scalar = scalar::vec_dot_q4_0_q8_0(&b, &qb);
+    let simd = vec_dot_q4_0_q8_0(&b, &qb);
+    assert!(
+        max_abs_err(scalar, simd) < 1e-5,
+        "scalar={scalar} simd={simd}"
+    );
+}
+
+#[test]
 fn q4_0_q8_0_matches_f32_dot() {
     let w: [f32; QK4_0] = core::array::from_fn(|i| (i as f32 - 12.0) * 0.07);
     let x: [f32; QK4_0] = core::array::from_fn(|i| (i as f32) * 0.11 - 2.0);
@@ -163,6 +182,48 @@ fn q4_k_q6_k_dequant_matvec_parity() {
     assert!(max_abs_err(out[0], fused) < EPS_PARITY);
     matvec_q6_k(&[b6], &x, &mut out);
     assert!(max_abs_err(out[0], v6) < EPS_PARITY);
+}
+
+#[test]
+fn q4_k_q6_k_q8_k_dot_matches_scalar() {
+    let b4 = BlockQ4_K {
+        d: f32_to_f16(0.02),
+        dmin: f32_to_f16(0.01),
+        scales: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        qs: core::array::from_fn(|i| (i % 256) as u8),
+    };
+    let b6 = BlockQ6_K {
+        ql: core::array::from_fn(|i| ((i * 3) % 256) as u8),
+        qh: core::array::from_fn(|i| ((i * 5) % 256) as u8),
+        scales: core::array::from_fn(|i| ((i as i32 - 8) as i8).clamp(-127, 127)),
+        d: f32_to_f16(0.03),
+    };
+    let x: Vec<f32> = (0..QK_K).map(|i| (i as f32 * 0.013).sin()).collect();
+    let mut qb = BlockQ8_K {
+        d: 0.0,
+        qs: [0; QK_K],
+        bsums: [0; QK_K / 16],
+    };
+    quantize_row_q8_k(&x, std::slice::from_mut(&mut qb));
+
+    let q4_scalar = q8_k::vec_dot_q4_k_q8_k(&b4, &qb);
+    let q4_simd = vec_dot_q4_k_q8_k(&b4, &qb);
+    assert!(
+        max_abs_err(q4_scalar, q4_simd) < 1e-4,
+        "q4_K q8_K scalar={q4_scalar} simd={q4_simd}"
+    );
+    let fused = scalar::vec_dot_q4_k_f32_fused(&b4, &x);
+    assert!(
+        max_abs_err(q4_scalar, fused) < 0.15,
+        "{q4_scalar} vs {fused}"
+    );
+
+    let q6_scalar = q8_k::vec_dot_q6_k_q8_k(&b6, &qb);
+    let q6_simd = vec_dot_q6_k_q8_k(&b6, &qb);
+    assert!(
+        max_abs_err(q6_scalar, q6_simd) < 1e-4,
+        "q6_K q8_K scalar={q6_scalar} simd={q6_simd}"
+    );
 }
 
 #[test]

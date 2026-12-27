@@ -1,6 +1,6 @@
 //! Runtime SIMD dispatch.
 
-use crate::blocks::{BlockQ4_0, BlockQ4_K, BlockQ6_K, BlockQ8_0};
+use crate::blocks::{BlockQ4_0, BlockQ4_K, BlockQ6_K, BlockQ8_0, BlockQ8_K};
 use crate::dequant::vec_dot_f32 as vec_dot_f32_scalar;
 use crate::scalar;
 
@@ -76,11 +76,29 @@ pub fn vec_dot_q4_k_f32(b: &BlockQ4_K, x: &[f32]) -> f32 {
     scalar::vec_dot_q4_k_f32_fused(b, x)
 }
 
+pub fn vec_dot_q4_k_q8_k(a: &BlockQ4_K, b: &BlockQ8_K) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if x86_simd_ready() {
+        // SAFETY: CPU features checked above.
+        return unsafe { crate::simd::x86::vec_dot_q4_k_q8_k(a, b) };
+    }
+    crate::q8_k::vec_dot_q4_k_q8_k(a, b)
+}
+
+pub fn vec_dot_q6_k_q8_k(a: &BlockQ6_K, b: &BlockQ8_K) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if x86_simd_ready() {
+        // SAFETY: CPU features checked above.
+        return unsafe { crate::simd::x86::vec_dot_q6_k_q8_k(a, b) };
+    }
+    crate::q8_k::vec_dot_q6_k_q8_k(a, b)
+}
+
 pub fn vec_dot_q6_k_f32(b: &BlockQ6_K, x: &[f32]) -> f32 {
     #[cfg(target_arch = "x86_64")]
     if x86_simd_ready() {
         // SAFETY: CPU features checked above.
-        return unsafe { crate::simd::x86::vec_dot_q6_k_f32_simd(b, x) };
+        return crate::simd::x86::vec_dot_q6_k_f32_simd(b, x);
     }
     scalar::vec_dot_q6_k_f32(b, x)
 }

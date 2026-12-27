@@ -18,14 +18,60 @@ pub fn rmsnorm(out: &mut [f32], x: &[f32], weight: &[f32], eps: f32) {
 /// SiLU activation.
 #[inline]
 pub fn silu(x: f32) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if simd_math_ready() {
+        return simd_silu(x);
+    }
     x / (1.0 + (-x).exp())
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn simd_math_ready() -> bool {
+    std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn simd_silu(x: f32) -> f32 {
+    use crate::simd::exp::exp_scalar;
+    x / (1.0 + exp_scalar(-x))
 }
 
 /// SwiGLU in-place: `gate[i] = silu(gate[i]) * up[i]`.
 pub fn swiglu_inplace(gate: &mut [f32], up: &[f32]) {
     debug_assert_eq!(gate.len(), up.len());
+    #[cfg(target_arch = "x86_64")]
+    if simd_math_ready() && gate.len() >= 8 {
+        // SAFETY: AVX2+FMA checked above.
+        unsafe { swiglu_inplace_avx2(gate, up) };
+        return;
+    }
     for (g, &u) in gate.iter_mut().zip(up) {
         *g = silu(*g) * u;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn swiglu_inplace_avx2(gate: &mut [f32], up: &[f32]) {
+    use crate::simd::exp::exp_f32x8::exp_ps;
+    use core::arch::x86_64::*;
+    let mut i = 0usize;
+    let n = gate.len();
+    let one = _mm256_set1_ps(1.0);
+    while i + 8 <= n {
+        let g = _mm256_loadu_ps(gate.as_ptr().add(i));
+        let u = _mm256_loadu_ps(up.as_ptr().add(i));
+        let e = exp_ps(_mm256_sub_ps(_mm256_setzero_ps(), g));
+        let silu = _mm256_div_ps(g, _mm256_add_ps(one, e));
+        let out = _mm256_mul_ps(silu, u);
+        _mm256_storeu_ps(gate.as_mut_ptr().add(i), out);
+        i += 8;
+    }
+    while i < n {
+        gate[i] = silu(gate[i]) * up[i];
+        i += 1;
     }
 }
 
@@ -34,6 +80,17 @@ pub fn softmax_inplace(x: &mut [f32]) {
     if x.is_empty() {
         return;
     }
+    #[cfg(target_arch = "x86_64")]
+    if simd_math_ready() && x.len() >= 8 {
+        // SAFETY: AVX2+FMA checked above.
+        unsafe { softmax_inplace_avx2(x) };
+        return;
+    }
+    softmax_inplace_scalar(x);
+}
+
+#[inline]
+fn softmax_inplace_scalar(x: &mut [f32]) {
     let max = x.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut sum = 0.0_f32;
     for v in x.iter_mut() {
@@ -43,6 +100,57 @@ pub fn softmax_inplace(x: &mut [f32]) {
     let inv = 1.0 / sum;
     for v in x.iter_mut() {
         *v *= inv;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn softmax_inplace_avx2(x: &mut [f32]) {
+    use crate::simd::exp::exp_f32x8::exp_ps;
+    use core::arch::x86_64::*;
+    let n = x.len();
+    let mut max = _mm256_set1_ps(f32::NEG_INFINITY);
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let v = _mm256_loadu_ps(x.as_ptr().add(i));
+        max = _mm256_max_ps(max, v);
+        i += 8;
+    }
+    let mut tmp = [0.0_f32; 8];
+    _mm256_storeu_ps(tmp.as_mut_ptr(), max);
+    let mut max_s = tmp.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    while i < n {
+        max_s = max_s.max(x[i]);
+        i += 1;
+    }
+    let vmax = _mm256_set1_ps(max_s);
+    let mut sum = 0.0_f32;
+    i = 0;
+    while i + 8 <= n {
+        let v = _mm256_loadu_ps(x.as_ptr().add(i));
+        let e = exp_ps(_mm256_sub_ps(v, vmax));
+        _mm256_storeu_ps(x.as_mut_ptr().add(i), e);
+        _mm256_storeu_ps(tmp.as_mut_ptr(), e);
+        sum += tmp.iter().sum::<f32>();
+        i += 8;
+    }
+    while i < n {
+        let e = crate::simd::exp::exp_scalar(x[i] - max_s);
+        x[i] = e;
+        sum += e;
+        i += 1;
+    }
+    let inv = 1.0 / sum;
+    let vinv = _mm256_set1_ps(inv);
+    i = 0;
+    while i + 8 <= n {
+        let v = _mm256_loadu_ps(x.as_ptr().add(i));
+        _mm256_storeu_ps(x.as_mut_ptr().add(i), _mm256_mul_ps(v, vinv));
+        i += 8;
+    }
+    while i < n {
+        x[i] *= inv;
+        i += 1;
     }
 }
 

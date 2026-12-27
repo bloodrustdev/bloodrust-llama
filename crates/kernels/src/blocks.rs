@@ -21,6 +21,15 @@ pub struct BlockQ8_0 {
     pub qs: [i8; QK8_0],
 }
 
+/// `block_q8_K`: activation quantization super-block (used for Q4_K/Q6_K matvec).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct BlockQ8_K {
+    pub d: f32,
+    pub qs: [i8; QK_K],
+    pub bsums: [i16; QK_K / 16],
+}
+
 /// `block_q4_K`: 256-weight super-block (layout matches ggml).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +59,7 @@ mod tests {
     fn block_sizes_match_ggml() {
         assert_eq!(size_of::<BlockQ4_0>(), 18);
         assert_eq!(size_of::<BlockQ8_0>(), 34);
+        assert_eq!(size_of::<BlockQ8_K>(), 4 + QK_K + (QK_K / 16) * 2);
         assert_eq!(size_of::<BlockQ4_K>(), 144);
         assert_eq!(size_of::<BlockQ6_K>(), 210);
     }

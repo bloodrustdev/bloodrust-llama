@@ -1,14 +1,16 @@
 //! Multi-threaded matrix-vector products over borrowed quantized weights.
 
 use gguf::GgmlType;
-use kernels::blocks::{BlockQ4_0, BlockQ4_K, BlockQ6_K, BlockQ8_0, QK4_0, QK8_0, QK_K};
+use kernels::blocks::{BlockQ4_0, BlockQ4_K, BlockQ6_K, BlockQ8_0, BlockQ8_K, QK4_0, QK8_0, QK_K};
 use kernels::dispatch::{
     matvec_bf16, matvec_f16, matvec_f32, vec_dot_q4_0_f32, vec_dot_q4_0_q8_0, vec_dot_q4_k_f32,
-    vec_dot_q6_k_f32, vec_dot_q8_0_f32,
+    vec_dot_q4_k_q8_k, vec_dot_q6_k_f32, vec_dot_q6_k_q8_k, vec_dot_q8_0_f32,
 };
+use kernels::q8_k::quantize_row_q8_k;
 use kernels::quantize::quantize_row_q8_0;
 
 use crate::error::{EngineError, Result};
+use crate::matvec_tile::{matvec_rows4, matvec_rows4_q4_q8};
 use crate::thread_pool::MatvecThreadPool;
 use crate::weights::WeightMatrix;
 
@@ -17,6 +19,7 @@ pub fn matvec_parallel(
     matrix: &WeightMatrix<'_>,
     x: &[f32],
     x_q8: &mut [BlockQ8_0],
+    x_q8_k: &mut [BlockQ8_K],
     out: &mut [f32],
     threads: usize,
 ) -> Result<()> {
@@ -30,15 +33,26 @@ pub fn matvec_parallel(
             "matvec: output length does not match matrix rows",
         ));
     }
-    if matrix.ty == GgmlType::Q4_0 {
-        let nblocks = matrix.ncols / QK4_0;
-        if x_q8.len() < nblocks {
-            return Err(EngineError::InvalidConfig("matvec: x_q8 scratch too small"));
+    match matrix.ty {
+        GgmlType::Q4_0 => {
+            let nblocks = matrix.ncols / QK4_0;
+            if x_q8.len() < nblocks {
+                return Err(EngineError::InvalidConfig("matvec: x_q8 scratch too small"));
+            }
+            quantize_row_q8_0(x, &mut x_q8[..nblocks]);
+            pool.parallel_matvec_q4_q8(matrix, &x_q8[..nblocks], out, matrix.nrows, threads);
         }
-        quantize_row_q8_0(x, &mut x_q8[..nblocks]);
-        pool.parallel_matvec_q4_q8(matrix, &x_q8[..nblocks], out, matrix.nrows, threads);
-    } else {
-        pool.parallel_matvec(matrix, x, out, matrix.nrows, threads);
+        GgmlType::Q4_K | GgmlType::Q6_K => {
+            let nblocks = matrix.ncols / QK_K;
+            if x_q8_k.len() < nblocks {
+                return Err(EngineError::InvalidConfig(
+                    "matvec: x_q8_k scratch too small",
+                ));
+            }
+            quantize_row_q8_k(x, &mut x_q8_k[..nblocks]);
+            pool.parallel_matvec_k_q8(matrix, &x_q8_k[..nblocks], out, matrix.nrows, threads);
+        }
+        _ => pool.parallel_matvec(matrix, x, out, matrix.nrows, threads),
     }
     Ok(())
 }
@@ -55,6 +69,24 @@ impl WeightMatrix<'_> {
     }
 
     pub fn matvec_rows(&self, x: &[f32], row_start: usize, row_end: usize, out: &mut [f32]) {
+        debug_assert_eq!(x.len(), self.ncols);
+        debug_assert_eq!(out.len(), row_end - row_start);
+        let mut r = row_start;
+        let mut local = 0usize;
+        while r + 4 <= row_end {
+            let mut chunk = [0.0_f32; 4];
+            matvec_rows4(self, x, r, &mut chunk);
+            out[local..local + 4].copy_from_slice(&chunk);
+            r += 4;
+            local += 4;
+        }
+        if r >= row_end {
+            return;
+        }
+        self.matvec_rows_tail(x, r, row_end, &mut out[local..]);
+    }
+
+    fn matvec_rows_tail(&self, x: &[f32], row_start: usize, row_end: usize, out: &mut [f32]) {
         debug_assert_eq!(x.len(), self.ncols);
         debug_assert_eq!(out.len(), row_end - row_start);
         match self.ty {
@@ -215,31 +247,31 @@ pub fn embed_row(matrix: &WeightMatrix<'_>, token_id: u32, out: &mut [f32]) {
     matrix.row_to_f32(token_id as usize, out);
 }
 
-fn bytes_as_f32(data: &[u8]) -> &[f32] {
+pub(crate) fn bytes_as_f32(data: &[u8]) -> &[f32] {
     debug_assert_eq!(data.len() % 4, 0);
     // SAFETY: GGUF f32 tensor bytes are suitably aligned for u8 slice transmutation per row access.
     unsafe { std::slice::from_raw_parts(data.as_ptr() as *const f32, data.len() / 4) }
 }
 
-fn bytes_as_u16(data: &[u8]) -> &[u16] {
+pub(crate) fn bytes_as_u16(data: &[u8]) -> &[u16] {
     debug_assert_eq!(data.len() % 2, 0);
     // SAFETY: GGUF f16/bf16 tensor bytes are read as u16 lanes.
     unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u16, data.len() / 2) }
 }
 
-fn bytes_as_blocks_q4_0(data: &[u8]) -> &[BlockQ4_0] {
+pub(crate) fn bytes_as_blocks_q4_0(data: &[u8]) -> &[BlockQ4_0] {
     let n = data.len() / std::mem::size_of::<BlockQ4_0>();
     // SAFETY: GGUF Q4_0 payload matches `BlockQ4_0` layout.
     unsafe { std::slice::from_raw_parts(data.as_ptr() as *const BlockQ4_0, n) }
 }
 
-fn bytes_as_blocks_q8_0(data: &[u8]) -> &[BlockQ8_0] {
+pub(crate) fn bytes_as_blocks_q8_0(data: &[u8]) -> &[BlockQ8_0] {
     let n = data.len() / std::mem::size_of::<BlockQ8_0>();
     // SAFETY: GGUF Q8_0 payload matches `BlockQ8_0` layout.
     unsafe { std::slice::from_raw_parts(data.as_ptr() as *const BlockQ8_0, n) }
 }
 
-fn bytes_as_blocks_q4_k(data: &[u8]) -> &[BlockQ4_K] {
+pub(crate) fn bytes_as_blocks_q4_k(data: &[u8]) -> &[BlockQ4_K] {
     let n = data.len() / std::mem::size_of::<BlockQ4_K>();
     // SAFETY: GGUF Q4_K payload matches `BlockQ4_K` layout.
     unsafe { std::slice::from_raw_parts(data.as_ptr() as *const BlockQ4_K, n) }
@@ -265,10 +297,57 @@ impl WeightMatrix<'_> {
         debug_assert_eq!(self.ty, GgmlType::Q4_0);
         let blocks_per_row = self.ncols / QK4_0;
         debug_assert_eq!(x_q8.len(), blocks_per_row);
+        let mut r = row_start;
+        let mut local = 0usize;
+        while r + 4 <= row_end {
+            let mut chunk = [0.0_f32; 4];
+            matvec_rows4_q4_q8(self, x_q8, r, &mut chunk);
+            out[local..local + 4].copy_from_slice(&chunk);
+            r += 4;
+            local += 4;
+        }
         let blocks = bytes_as_blocks_q4_0(self.data);
-        for (local, r) in (row_start..row_end).enumerate() {
+        for r in r..row_end {
             let row_blocks = &blocks[r * blocks_per_row..(r + 1) * blocks_per_row];
             out[local] = dot_row_q4_0_q8(row_blocks, x_q8);
+            local += 1;
+        }
+    }
+
+    pub fn matvec_rows_k_q8(
+        &self,
+        x_q8: &[BlockQ8_K],
+        row_start: usize,
+        row_end: usize,
+        out: &mut [f32],
+    ) {
+        debug_assert!(matches!(self.ty, GgmlType::Q4_K | GgmlType::Q6_K));
+        let blocks_per_row = self.ncols / QK_K;
+        debug_assert_eq!(x_q8.len(), blocks_per_row);
+        let mut r = row_start;
+        let mut local = 0usize;
+        while r + 4 <= row_end {
+            let mut chunk = [0.0_f32; 4];
+            crate::matvec_tile::matvec_rows4_k_q8(self, x_q8, r, &mut chunk);
+            out[local..local + 4].copy_from_slice(&chunk);
+            r += 4;
+            local += 4;
+        }
+        for r in r..row_end {
+            out[local] = match self.ty {
+                GgmlType::Q4_K => {
+                    let blocks = bytes_as_blocks_q4_k(self.data);
+                    let row_blocks = &blocks[r * blocks_per_row..(r + 1) * blocks_per_row];
+                    dot_row_q4_k_q8(row_blocks, x_q8)
+                }
+                GgmlType::Q6_K => {
+                    let blocks = bytes_as_blocks_q6_k(self.data);
+                    let row_blocks = &blocks[r * blocks_per_row..(r + 1) * blocks_per_row];
+                    dot_row_q6_k_q8(row_blocks, x_q8)
+                }
+                other => panic!("matvec_rows_k_q8 unexpected type: {other:?}"),
+            };
+            local += 1;
         }
     }
 }
@@ -299,6 +378,22 @@ fn dot_row_q4_k(blocks: &[BlockQ4_K], x: &[f32]) -> f32 {
     acc
 }
 
+fn dot_row_q4_k_q8(blocks: &[BlockQ4_K], x_q8: &[BlockQ8_K]) -> f32 {
+    let mut acc = 0.0_f32;
+    for (b, xb) in blocks.iter().zip(x_q8) {
+        acc += vec_dot_q4_k_q8_k(b, xb);
+    }
+    acc
+}
+
+fn dot_row_q6_k_q8(blocks: &[BlockQ6_K], x_q8: &[BlockQ8_K]) -> f32 {
+    let mut acc = 0.0_f32;
+    for (b, xb) in blocks.iter().zip(x_q8) {
+        acc += vec_dot_q6_k_q8_k(b, xb);
+    }
+    acc
+}
+
 fn dot_row_q6_k(blocks: &[BlockQ6_K], x: &[f32]) -> f32 {
     let mut acc = 0.0_f32;
     for (i, b) in blocks.iter().enumerate() {
@@ -308,7 +403,7 @@ fn dot_row_q6_k(blocks: &[BlockQ6_K], x: &[f32]) -> f32 {
     acc
 }
 
-fn bytes_as_blocks_q6_k(data: &[u8]) -> &[BlockQ6_K] {
+pub(crate) fn bytes_as_blocks_q6_k(data: &[u8]) -> &[BlockQ6_K] {
     let n = data.len() / std::mem::size_of::<BlockQ6_K>();
     // SAFETY: GGUF Q6_K payload matches `BlockQ6_K` layout.
     unsafe { std::slice::from_raw_parts(data.as_ptr() as *const BlockQ6_K, n) }
