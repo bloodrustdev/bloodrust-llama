@@ -30,9 +30,46 @@ pub fn f32_to_f16(x: f32) -> u16 {
     half as u16
 }
 
-/// IEEE 754 half to `f32`.
+/// IEEE 754 half to `f32`. Uses F16C when the CPU supports it.
 #[inline]
 pub fn f16_to_f32(h: u16) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_f16c() {
+            // SAFETY: F16C checked above.
+            return unsafe { f16_to_f32_f16c(h) };
+        }
+    }
+    f16_to_f32_soft(h)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn has_f16c() -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static CACHED: AtomicU8 = AtomicU8::new(0);
+    match CACHED.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let yes = std::arch::is_x86_feature_detected!("f16c");
+            CACHED.store(if yes { 2 } else { 1 }, Ordering::Relaxed);
+            yes
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "f16c")]
+unsafe fn f16_to_f32_f16c(h: u16) -> f32 {
+    use core::arch::x86_64::*;
+    let v = _mm_cvtph_ps(_mm_cvtsi32_si128(h as i32));
+    _mm_cvtss_f32(v)
+}
+
+/// Software IEEE 754 half to `f32` (oracle / non-F16C hosts).
+#[inline]
+pub fn f16_to_f32_soft(h: u16) -> f32 {
     let bits = h as u32;
     let sign = (bits & 0x8000) << 16;
     let exp = (bits >> 10) & 0x1f;

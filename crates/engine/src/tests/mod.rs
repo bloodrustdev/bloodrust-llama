@@ -20,19 +20,21 @@ fn engine_from_bytes(data: Vec<u8>, threads: usize) -> Result<InferenceEngine<'s
 #[test]
 fn greedy_stable_across_threads() {
     let bytes = llama_f32_fixture();
-    let a = greedy_ids(bytes.clone(), 1, 12);
-    let b = greedy_ids(bytes.clone(), 4, 12);
-    assert_eq!(a, b);
-    let c = greedy_ids(bytes, 4, 12);
-    assert_eq!(a, c);
+    let baseline = greedy_ids(bytes.clone(), 1, 12);
+    for threads in [1_usize, 2, 4, 8, 16, 24, 32] {
+        let got = greedy_ids(bytes.clone(), threads, 12);
+        assert_eq!(baseline, got, "greedy tokens drifted at {threads} threads");
+    }
 }
 
 #[test]
 fn qwen3_greedy_stable() {
     let bytes = qwen3_f32_fixture();
     let a = greedy_ids(bytes.clone(), 1, 10);
-    let b = greedy_ids(bytes, 4, 10);
-    assert_eq!(a, b);
+    for threads in [1_usize, 2, 4, 8, 16, 24, 32] {
+        let b = greedy_ids(bytes.clone(), threads, 10);
+        assert_eq!(a, b, "qwen3 greedy tokens drifted at {threads} threads");
+    }
 }
 
 #[test]

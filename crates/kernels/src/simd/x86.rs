@@ -32,145 +32,27 @@ pub unsafe fn vec_dot_f32(a: &[f32], b: &[f32]) -> f32 {
     acc
 }
 
-/// Integer AVX2 `vec_dot_q4_0_q8_0` (widened i16 `madd`, matches scalar oracle).
+/// Integer AVX2 `vec_dot_q4_0_q8_0` matching ggml.
 ///
 /// # Safety
 /// Caller must ensure `avx2` and `fma` are enabled on this thread.
 #[target_feature(enable = "avx2,fma")]
 pub unsafe fn vec_dot_q4_0_q8_0(a: &BlockQ4_0, b: &BlockQ8_0) -> f32 {
-    let d_a = f16_to_f32(a.d);
-    let d_b = f16_to_f32(b.d);
-    use core::arch::x86_64::*;
-    let mask = _mm_set1_epi8(0x0f);
-    let mut sum_q8 = 0_i32;
-    for &q in &b.qs {
-        sum_q8 += q as i32;
-    }
-    debug_assert_eq!(a.qs.len(), 16);
-    debug_assert_eq!(b.qs.len(), QK8_0);
-    let v = _mm_loadu_si128(a.qs.as_ptr() as *const __m128i);
-    let lo = _mm_and_si128(v, mask);
-    let hi = _mm_and_si128(_mm_srli_epi16(v, 4), mask);
-    let qy0 = _mm_loadu_si128(b.qs.as_ptr() as *const __m128i);
-    let qy1 = _mm_loadu_si128(b.qs.as_ptr().add(16) as *const __m128i);
-    let sum0 = _mm_maddubs_epi16(lo, qy0);
-    let sum1 = _mm_maddubs_epi16(hi, qy1);
-    let sum16 = _mm_add_epi16(sum0, sum1);
-    let sum32 = _mm_madd_epi16(sum16, _mm_set1_epi16(1));
-    let mut isum = _mm_extract_epi32(sum32, 0)
-        + _mm_extract_epi32(sum32, 1)
-        + _mm_extract_epi32(sum32, 2)
-        + _mm_extract_epi32(sum32, 3);
-    isum -= 8 * sum_q8;
-    (isum as f32) * d_a * d_b
+    crate::simd::x86_quant::vec_dot_q4_0_q8_0(a, b)
 }
 
 /// # Safety
-/// Caller must ensure `avx2` is enabled on this thread.
-#[target_feature(enable = "avx2")]
+/// Caller must ensure `avx2` and `fma` are enabled on this thread.
+#[target_feature(enable = "avx2,fma")]
 pub unsafe fn vec_dot_q4_k_q8_k(a: &BlockQ4_K, b: &BlockQ8_K) -> f32 {
-    unsafe { vec_dot_q4_k_q8_k_avx2(a, b) }
+    crate::simd::x86_quant::vec_dot_q4_k_q8_k(a, b)
 }
 
 /// # Safety
-/// Caller must ensure `avx2` is enabled on this thread.
-#[target_feature(enable = "avx2")]
-unsafe fn vec_dot_q4_k_q8_k_avx2(a: &BlockQ4_K, b: &BlockQ8_K) -> f32 {
-    use core::arch::x86_64::*;
-    let (scales, mins) = crate::q8_k::unpack_q4_k_scale_bytes(&a.scales);
-
-    let mut aux8 = [0_i8; QK_K];
-    let mut q4 = &a.qs[..];
-    let mut a_off = 0usize;
-    for _ in 0..QK_K / 64 {
-        for l in 0..32 {
-            aux8[a_off + l] = (q4[l] & 0x0f) as i8;
-        }
-        a_off += 32;
-        for l in 0..32 {
-            aux8[a_off + l] = (q4[l] >> 4) as i8;
-        }
-        a_off += 32;
-        q4 = &q4[32..];
-    }
-
-    let mut sumi = 0_i32;
-    for j in 0..QK_K / 16 {
-        sumi += b.bsums[j] as i32 * mins[j / 2] as i32;
-    }
-
-    let mut q8 = &b.qs[..];
-    let mut a_ptr = 0usize;
-    let mut acc = _mm256_setzero_si256();
-    for scale in &scales {
-        let scale = *scale as i32;
-        let scalev = _mm256_set1_epi32(scale);
-        for _ in 0..4 {
-            let b0 = _mm_loadl_epi64(q8.as_ptr() as *const __m128i);
-            let a0 = _mm_loadl_epi64(aux8.as_ptr().add(a_ptr) as *const __m128i);
-            let q8v = _mm256_cvtepi8_epi32(b0);
-            let auxv = _mm256_cvtepi8_epi32(a0);
-            let prod = _mm256_mullo_epi32(_mm256_mullo_epi32(q8v, auxv), scalev);
-            acc = _mm256_add_epi32(acc, prod);
-            q8 = &q8[8..];
-            a_ptr += 8;
-        }
-    }
-    let mut tmp = [0_i32; 8];
-    _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc);
-    let isum: i32 = tmp.iter().sum();
-
-    let d = f16_to_f32(a.d) * b.d;
-    let dmin = f16_to_f32(a.dmin) * b.d;
-    d * isum as f32 - dmin * sumi as f32
-}
-
-/// # Safety
-/// Caller must ensure `avx2` is enabled on this thread.
-#[target_feature(enable = "avx2")]
+/// Caller must ensure `avx2` and `fma` are enabled on this thread.
+#[target_feature(enable = "avx2,fma")]
 pub unsafe fn vec_dot_q6_k_q8_k(a: &BlockQ6_K, b: &BlockQ8_K) -> f32 {
-    use core::arch::x86_64::*;
-    let mut aux8 = [0_i8; QK_K];
-    let mut q4 = &a.ql[..];
-    let mut qh = &a.qh[..];
-    let mut a_off = 0usize;
-    for _ in 0..(QK_K / 128) {
-        for l in 0..32 {
-            aux8[a_off + l] = (((q4[l] & 0x0f) as i32) | ((qh[l] as i32 & 3) << 4)) as i8 - 32;
-            aux8[a_off + l + 32] =
-                (((q4[l + 32] & 0x0f) as i32) | (((qh[l] >> 2) & 3) as i32) << 4) as i8 - 32;
-            aux8[a_off + l + 64] =
-                (((q4[l] >> 4) as i32) | (((qh[l] >> 4) & 3) as i32) << 4) as i8 - 32;
-            aux8[a_off + l + 96] =
-                (((q4[l + 32] >> 4) as i32) | (((qh[l] >> 6) & 3) as i32) << 4) as i8 - 32;
-        }
-        a_off += 128;
-        q4 = &q4[64..];
-        qh = &qh[32..];
-    }
-
-    let mut q8 = &b.qs[..];
-    let mut a_ptr = 0usize;
-    let mut acc = _mm256_setzero_si256();
-    for scale in &a.scales {
-        let scale = *scale as i32;
-        let scalev = _mm256_set1_epi32(scale);
-        for _ in 0..2 {
-            let b0 = _mm_loadl_epi64(q8.as_ptr() as *const __m128i);
-            let a0 = _mm_loadl_epi64(aux8.as_ptr().add(a_ptr) as *const __m128i);
-            let q8v = _mm256_cvtepi8_epi32(b0);
-            let auxv = _mm256_cvtepi8_epi32(a0);
-            let prod = _mm256_mullo_epi32(_mm256_mullo_epi32(q8v, auxv), scalev);
-            acc = _mm256_add_epi32(acc, prod);
-            q8 = &q8[8..];
-            a_ptr += 8;
-        }
-    }
-    let mut tmp = [0_i32; 8];
-    _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc);
-    let isum: i32 = tmp.iter().sum();
-    let d = f16_to_f32(a.d) * b.d;
-    d * isum as f32
+    crate::simd::x86_quant::vec_dot_q6_k_q8_k(a, b)
 }
 
 /// # Safety

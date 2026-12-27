@@ -3,14 +3,14 @@
 use gguf::GgmlType;
 use kernels::blocks::{BlockQ4_0, BlockQ4_K, BlockQ6_K, BlockQ8_0, BlockQ8_K, QK4_0, QK8_0, QK_K};
 use kernels::dispatch::{
-    matvec_bf16, matvec_f16, matvec_f32, vec_dot_q4_0_f32, vec_dot_q4_0_q8_0, vec_dot_q4_k_f32,
-    vec_dot_q4_k_q8_k, vec_dot_q6_k_f32, vec_dot_q6_k_q8_k, vec_dot_q8_0_f32,
+    matvec_bf16, matvec_f16, matvec_f32, vec_dot_q4_0_f32, vec_dot_q4_k_f32, vec_dot_q6_k_f32,
+    vec_dot_q8_0_f32,
 };
 use kernels::q8_k::quantize_row_q8_k;
 use kernels::quantize::quantize_row_q8_0;
 
 use crate::error::{EngineError, Result};
-use crate::matvec_tile::{matvec_rows4, matvec_rows4_q4_q8};
+use crate::matvec_tile::matvec_rows4;
 use crate::thread_pool::MatvecThreadPool;
 use crate::weights::WeightMatrix;
 
@@ -55,6 +55,180 @@ pub fn matvec_parallel(
         _ => pool.parallel_matvec(matrix, x, out, matrix.nrows, threads),
     }
     Ok(())
+}
+
+/// Quantize `x` once, then run several matvecs in a single thread-pool dispatch.
+#[allow(clippy::too_many_arguments)]
+pub fn matvec_fused_parallel(
+    pool: &MatvecThreadPool,
+    matrices: &[&WeightMatrix<'_>],
+    x: &[f32],
+    x_q8: &mut [BlockQ8_0],
+    x_q8_k: &mut [BlockQ8_K],
+    outs: &mut [&mut [f32]],
+    threads: usize,
+) -> Result<()> {
+    if matrices.is_empty() || matrices.len() != outs.len() {
+        return Err(EngineError::InvalidConfig("fused matvec arity mismatch"));
+    }
+    let ncols = matrices[0].ncols;
+    if x.len() != ncols {
+        return Err(EngineError::InvalidConfig(
+            "matvec: vector length does not match matrix columns",
+        ));
+    }
+    let same_ty = matrices
+        .iter()
+        .all(|m| m.ty == matrices[0].ty && m.ncols == ncols);
+    for (m, o) in matrices.iter().zip(outs.iter()) {
+        if m.ncols != ncols {
+            return Err(EngineError::InvalidConfig(
+                "fused matvec: matrices must share columns",
+            ));
+        }
+        if o.len() != m.nrows {
+            return Err(EngineError::InvalidConfig(
+                "matvec: output length does not match matrix rows",
+            ));
+        }
+    }
+    if !same_ty {
+        // Mixed quant types (common in Q4_K_M): quantize once, then fuse every
+        // consecutive run of identical types so Q+K still share one dispatch.
+        let all_k = matrices
+            .iter()
+            .all(|m| matches!(m.ty, GgmlType::Q4_K | GgmlType::Q6_K));
+        if all_k {
+            let nblocks = ncols / QK_K;
+            if x_q8_k.len() < nblocks {
+                return Err(EngineError::InvalidConfig(
+                    "matvec: x_q8_k scratch too small",
+                ));
+            }
+            quantize_row_q8_k(x, &mut x_q8_k[..nblocks]);
+            let mut i = 0usize;
+            while i < matrices.len() {
+                let mut j = i + 1;
+                while j < matrices.len() && matrices[j].ty == matrices[i].ty {
+                    j += 1;
+                }
+                if j == i + 1 {
+                    pool.parallel_matvec_k_q8(
+                        matrices[i],
+                        &x_q8_k[..nblocks],
+                        outs[i],
+                        matrices[i].nrows,
+                        threads,
+                    );
+                } else {
+                    dispatch_fused_k(
+                        pool,
+                        &matrices[i..j],
+                        &mut outs[i..j],
+                        x_q8_k.as_ptr() as usize,
+                        nblocks,
+                        threads,
+                    );
+                }
+                i = j;
+            }
+            return Ok(());
+        }
+        for (m, o) in matrices.iter().zip(outs.iter_mut()) {
+            matvec_parallel(pool, m, x, x_q8, x_q8_k, o, threads)?;
+        }
+        return Ok(());
+    }
+    let ty = matrices[0].ty;
+
+    let mut out_ptrs = [std::ptr::null_mut(); 3];
+    let mut out_lens = [0usize; 3];
+    for (i, o) in outs.iter_mut().enumerate() {
+        out_ptrs[i] = o.as_mut_ptr();
+        out_lens[i] = o.len();
+    }
+    let job_kind = MatvecThreadPool::job_kind_for(ty);
+    match ty {
+        GgmlType::Q4_0 => {
+            let nblocks = ncols / QK4_0;
+            if x_q8.len() < nblocks {
+                return Err(EngineError::InvalidConfig("matvec: x_q8 scratch too small"));
+            }
+            quantize_row_q8_0(x, &mut x_q8[..nblocks]);
+            pool.parallel_matvec_fused(
+                matrices,
+                &mut out_ptrs[..matrices.len()],
+                &out_lens[..matrices.len()],
+                0,
+                0,
+                x_q8.as_ptr() as usize,
+                nblocks,
+                job_kind,
+                threads,
+            );
+        }
+        GgmlType::Q4_K | GgmlType::Q6_K => {
+            let nblocks = ncols / QK_K;
+            if x_q8_k.len() < nblocks {
+                return Err(EngineError::InvalidConfig(
+                    "matvec: x_q8_k scratch too small",
+                ));
+            }
+            quantize_row_q8_k(x, &mut x_q8_k[..nblocks]);
+            pool.parallel_matvec_fused(
+                matrices,
+                &mut out_ptrs[..matrices.len()],
+                &out_lens[..matrices.len()],
+                0,
+                0,
+                x_q8_k.as_ptr() as usize,
+                nblocks,
+                job_kind,
+                threads,
+            );
+        }
+        _ => {
+            pool.parallel_matvec_fused(
+                matrices,
+                &mut out_ptrs[..matrices.len()],
+                &out_lens[..matrices.len()],
+                x.as_ptr() as usize,
+                x.len(),
+                0,
+                0,
+                job_kind,
+                threads,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn dispatch_fused_k(
+    pool: &MatvecThreadPool,
+    matrices: &[&WeightMatrix<'_>],
+    outs: &mut [&mut [f32]],
+    x_q8_ptr: usize,
+    nblocks: usize,
+    threads: usize,
+) {
+    let mut out_ptrs = [std::ptr::null_mut(); 3];
+    let mut out_lens = [0usize; 3];
+    for (i, o) in outs.iter_mut().enumerate() {
+        out_ptrs[i] = o.as_mut_ptr();
+        out_lens[i] = o.len();
+    }
+    pool.parallel_matvec_fused(
+        matrices,
+        &mut out_ptrs[..matrices.len()],
+        &out_lens[..matrices.len()],
+        0,
+        0,
+        x_q8_ptr,
+        nblocks,
+        MatvecThreadPool::job_kind_for(matrices[0].ty),
+        threads,
+    );
 }
 
 impl WeightMatrix<'_> {
@@ -297,21 +471,15 @@ impl WeightMatrix<'_> {
         debug_assert_eq!(self.ty, GgmlType::Q4_0);
         let blocks_per_row = self.ncols / QK4_0;
         debug_assert_eq!(x_q8.len(), blocks_per_row);
-        let mut r = row_start;
-        let mut local = 0usize;
-        while r + 4 <= row_end {
-            let mut chunk = [0.0_f32; 4];
-            matvec_rows4_q4_q8(self, x_q8, r, &mut chunk);
-            out[local..local + 4].copy_from_slice(&chunk);
-            r += 4;
-            local += 4;
-        }
         let blocks = bytes_as_blocks_q4_0(self.data);
-        for r in r..row_end {
-            let row_blocks = &blocks[r * blocks_per_row..(r + 1) * blocks_per_row];
-            out[local] = dot_row_q4_0_q8(row_blocks, x_q8);
-            local += 1;
-        }
+        let nrows = row_end - row_start;
+        kernels::dispatch::gemv_q4_0_q8_0(
+            &blocks[row_start * blocks_per_row..row_end * blocks_per_row],
+            nrows,
+            blocks_per_row,
+            x_q8,
+            out,
+        );
     }
 
     pub fn matvec_rows_k_q8(
@@ -324,40 +492,31 @@ impl WeightMatrix<'_> {
         debug_assert!(matches!(self.ty, GgmlType::Q4_K | GgmlType::Q6_K));
         let blocks_per_row = self.ncols / QK_K;
         debug_assert_eq!(x_q8.len(), blocks_per_row);
-        let mut r = row_start;
-        let mut local = 0usize;
-        while r + 4 <= row_end {
-            let mut chunk = [0.0_f32; 4];
-            crate::matvec_tile::matvec_rows4_k_q8(self, x_q8, r, &mut chunk);
-            out[local..local + 4].copy_from_slice(&chunk);
-            r += 4;
-            local += 4;
-        }
-        for r in r..row_end {
-            out[local] = match self.ty {
-                GgmlType::Q4_K => {
-                    let blocks = bytes_as_blocks_q4_k(self.data);
-                    let row_blocks = &blocks[r * blocks_per_row..(r + 1) * blocks_per_row];
-                    dot_row_q4_k_q8(row_blocks, x_q8)
-                }
-                GgmlType::Q6_K => {
-                    let blocks = bytes_as_blocks_q6_k(self.data);
-                    let row_blocks = &blocks[r * blocks_per_row..(r + 1) * blocks_per_row];
-                    dot_row_q6_k_q8(row_blocks, x_q8)
-                }
-                other => panic!("matvec_rows_k_q8 unexpected type: {other:?}"),
-            };
-            local += 1;
+        let nrows = row_end - row_start;
+        match self.ty {
+            GgmlType::Q4_K => {
+                let blocks = bytes_as_blocks_q4_k(self.data);
+                kernels::dispatch::gemv_q4_k_q8_k(
+                    &blocks[row_start * blocks_per_row..row_end * blocks_per_row],
+                    nrows,
+                    blocks_per_row,
+                    x_q8,
+                    out,
+                );
+            }
+            GgmlType::Q6_K => {
+                let blocks = bytes_as_blocks_q6_k(self.data);
+                kernels::dispatch::gemv_q6_k_q8_k(
+                    &blocks[row_start * blocks_per_row..row_end * blocks_per_row],
+                    nrows,
+                    blocks_per_row,
+                    x_q8,
+                    out,
+                );
+            }
+            other => panic!("matvec_rows_k_q8 unexpected type: {other:?}"),
         }
     }
-}
-
-fn dot_row_q4_0_q8(blocks: &[BlockQ4_0], x_q8: &[BlockQ8_0]) -> f32 {
-    let mut acc = 0.0_f32;
-    for (b, xb) in blocks.iter().zip(x_q8) {
-        acc += vec_dot_q4_0_q8_0(b, xb);
-    }
-    acc
 }
 
 fn dot_row_q8_0(blocks: &[BlockQ8_0], x: &[f32]) -> f32 {
@@ -374,22 +533,6 @@ fn dot_row_q4_k(blocks: &[BlockQ4_K], x: &[f32]) -> f32 {
     for (i, b) in blocks.iter().enumerate() {
         let off = i * QK_K;
         acc += vec_dot_q4_k_f32(b, &x[off..off + QK_K]);
-    }
-    acc
-}
-
-fn dot_row_q4_k_q8(blocks: &[BlockQ4_K], x_q8: &[BlockQ8_K]) -> f32 {
-    let mut acc = 0.0_f32;
-    for (b, xb) in blocks.iter().zip(x_q8) {
-        acc += vec_dot_q4_k_q8_k(b, xb);
-    }
-    acc
-}
-
-fn dot_row_q6_k_q8(blocks: &[BlockQ6_K], x_q8: &[BlockQ8_K]) -> f32 {
-    let mut acc = 0.0_f32;
-    for (b, xb) in blocks.iter().zip(x_q8) {
-        acc += vec_dot_q6_k_q8_k(b, xb);
     }
     acc
 }

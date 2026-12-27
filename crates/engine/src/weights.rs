@@ -12,6 +12,17 @@ pub struct WeightMatrix<'a> {
 }
 
 impl<'a> WeightMatrix<'a> {
+    pub fn ggml_type(&self) -> gguf::GgmlType {
+        self.ty
+    }
+
+    pub fn f32_weights(&self) -> Option<&'a [f32]> {
+        if self.ty != gguf::GgmlType::F32 {
+            return None;
+        }
+        Some(crate::matvec::bytes_as_f32(self.data))
+    }
+
     pub(crate) fn from_tensor(info: &TensorInfo, data: &'a [u8]) -> Result<Self> {
         if info.n_dims < 1 || info.n_dims > 2 {
             return Err(EngineError::BadTensorShape {

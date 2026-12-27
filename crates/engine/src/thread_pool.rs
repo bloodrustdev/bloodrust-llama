@@ -22,6 +22,10 @@ struct JobSlots {
     x_q8_len: usize,
     job_kind: u8,
     out_ptr: usize,
+    n_mats: usize,
+    mats: [usize; 3],
+    outs: [usize; 3],
+    nrows_each: [usize; 3],
 }
 
 /// `0` = f32 activations, `1` = Q4_0×Q8_0, `2` = Q4_K/Q6_K×Q8_K.
@@ -90,6 +94,10 @@ impl MatvecThreadPool {
                 x_q8_len: 0,
                 job_kind: JOB_F32,
                 out_ptr: 0,
+                n_mats: 1,
+                mats: [0; 3],
+                outs: [0; 3],
+                nrows_each: [0; 3],
             }),
             idle_mutex: Mutex::new(()),
             work_cv: Condvar::new(),
@@ -230,6 +238,10 @@ impl MatvecThreadPool {
             jobs.x_q8_len = x_q8_len;
             jobs.job_kind = job_kind;
             jobs.out_ptr = out.as_mut_ptr() as usize;
+            jobs.n_mats = 1;
+            jobs.mats = [matrix as *const WeightMatrix<'_> as usize, 0, 0];
+            jobs.outs = [out.as_mut_ptr() as usize, 0, 0];
+            jobs.nrows_each = [nrows, 0, 0];
             jobs.generation
         };
 
@@ -247,6 +259,102 @@ impl MatvecThreadPool {
             nrows,
             chunk,
         );
+
+        let worker_count = threads.saturating_sub(1);
+        while self.inner.workers_done.load(Ordering::Acquire) < worker_count {
+            let mut guard = self
+                .inner
+                .completion_mutex
+                .lock()
+                .expect("completion mutex");
+            while self.inner.workers_done.load(Ordering::Acquire) < worker_count {
+                guard = self.inner.done_cv.wait(guard).expect("pool done wait");
+            }
+        }
+    }
+
+    pub fn job_kind_for(ty: gguf::GgmlType) -> u8 {
+        match ty {
+            gguf::GgmlType::Q4_0 => JOB_Q4_Q8,
+            gguf::GgmlType::Q4_K | gguf::GgmlType::Q6_K => JOB_K_Q8,
+            _ => JOB_F32,
+        }
+    }
+
+    /// One pool dispatch covering several matrices that share the same activation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn parallel_matvec_fused(
+        &self,
+        matrices: &[&WeightMatrix<'_>],
+        outs: &mut [*mut f32],
+        out_lens: &[usize],
+        x_ptr: usize,
+        x_len: usize,
+        x_q8_ptr: usize,
+        x_q8_len: usize,
+        job_kind: u8,
+        threads: usize,
+    ) {
+        debug_assert_eq!(matrices.len(), outs.len());
+        debug_assert_eq!(matrices.len(), out_lens.len());
+        debug_assert!(!matrices.is_empty() && matrices.len() <= 3);
+        let mut total = 0usize;
+        for (m, &n) in matrices.iter().zip(out_lens) {
+            debug_assert_eq!(m.nrows, n);
+            total += n;
+        }
+        if threads <= 1 || total < threads * 4 {
+            for i in 0..matrices.len() {
+                // SAFETY: caller provides valid output buffers of `out_lens[i]`.
+                let out = unsafe { std::slice::from_raw_parts_mut(outs[i], out_lens[i]) };
+                run_one_matvec(
+                    matrices[i],
+                    x_ptr,
+                    x_len,
+                    x_q8_ptr,
+                    x_q8_len,
+                    job_kind,
+                    0,
+                    matrices[i].nrows,
+                    out,
+                );
+            }
+            return;
+        }
+
+        let threads = threads.min(total);
+        let chunk = total.div_ceil(threads);
+        let generation = {
+            let mut jobs = self.inner.jobs.lock().expect("pool jobs");
+            jobs.generation = jobs.generation.wrapping_add(1);
+            jobs.threads = threads;
+            jobs.nrows = total;
+            jobs.chunk = chunk;
+            jobs.matrix = matrices[0] as *const WeightMatrix<'_> as usize;
+            jobs.x_ptr = x_ptr;
+            jobs.x_len = x_len;
+            jobs.x_q8_ptr = x_q8_ptr;
+            jobs.x_q8_len = x_q8_len;
+            jobs.job_kind = job_kind;
+            jobs.out_ptr = outs[0] as usize;
+            jobs.n_mats = matrices.len();
+            jobs.mats = [0; 3];
+            jobs.outs = [0; 3];
+            jobs.nrows_each = [0; 3];
+            for i in 0..matrices.len() {
+                jobs.mats[i] = matrices[i] as *const WeightMatrix<'_> as usize;
+                jobs.outs[i] = outs[i] as usize;
+                jobs.nrows_each[i] = out_lens[i];
+            }
+            jobs.generation
+        };
+
+        self.inner.publish_work(generation);
+        let job = {
+            let slots = self.inner.jobs.lock().expect("pool jobs");
+            slots.clone_fields()
+        };
+        execute_fused_chunks(&self.inner, &job);
 
         let worker_count = threads.saturating_sub(1);
         while self.inner.workers_done.load(Ordering::Acquire) < worker_count {
@@ -317,22 +425,26 @@ fn worker_main(inner: Arc<PoolInner>, worker_id: usize) {
             continue;
         }
 
-        // SAFETY: coordinator blocks until workers_done before returning or publishing a new job.
-        let matrix = unsafe { &*(job.matrix as *const WeightMatrix<'_>) };
-        let out = unsafe { std::slice::from_raw_parts_mut(job.out_ptr as *mut f32, job.nrows) };
+        if job.n_mats <= 1 {
+            // SAFETY: coordinator blocks until workers_done before returning or publishing a new job.
+            let matrix = unsafe { &*(job.matrix as *const WeightMatrix<'_>) };
+            let out = unsafe { std::slice::from_raw_parts_mut(job.out_ptr as *mut f32, job.nrows) };
 
-        execute_chunks(
-            &inner,
-            matrix,
-            job.x_ptr,
-            job.x_len,
-            job.x_q8_ptr,
-            job.x_q8_len,
-            job.job_kind,
-            out,
-            job.nrows,
-            job.chunk,
-        );
+            execute_chunks(
+                &inner,
+                matrix,
+                job.x_ptr,
+                job.x_len,
+                job.x_q8_ptr,
+                job.x_q8_len,
+                job.job_kind,
+                out,
+                job.nrows,
+                job.chunk,
+            );
+        } else {
+            execute_fused_chunks(&inner, &job);
+        }
 
         inner.worker_finished();
         seen_gen = job.generation;
@@ -353,6 +465,80 @@ impl JobSlots {
             x_q8_len: self.x_q8_len,
             job_kind: self.job_kind,
             out_ptr: self.out_ptr,
+            n_mats: self.n_mats,
+            mats: self.mats,
+            outs: self.outs,
+            nrows_each: self.nrows_each,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_one_matvec(
+    matrix: &WeightMatrix<'_>,
+    x_ptr: usize,
+    x_len: usize,
+    x_q8_ptr: usize,
+    x_q8_len: usize,
+    job_kind: u8,
+    r0: usize,
+    r1: usize,
+    out: &mut [f32],
+) {
+    match job_kind {
+        JOB_Q4_Q8 => {
+            // SAFETY: coordinator keeps the quantized activation alive for the job.
+            let x_q8 =
+                unsafe { std::slice::from_raw_parts(x_q8_ptr as *const BlockQ8_0, x_q8_len) };
+            matrix.matvec_rows_q4_q8(x_q8, r0, r1, out);
+        }
+        JOB_K_Q8 => {
+            // SAFETY: coordinator keeps the quantized activation alive for the job.
+            let x_q8 = unsafe {
+                std::slice::from_raw_parts(x_q8_ptr as *const kernels::blocks::BlockQ8_K, x_q8_len)
+            };
+            matrix.matvec_rows_k_q8(x_q8, r0, r1, out);
+        }
+        _ => {
+            // SAFETY: coordinator keeps the f32 activation alive for the job.
+            let x = unsafe { std::slice::from_raw_parts(x_ptr as *const f32, x_len) };
+            matrix.matvec_rows(x, r0, r1, out);
+        }
+    }
+}
+
+fn execute_fused_chunks(inner: &PoolInner, job: &JobSlots) {
+    loop {
+        let t = inner.next_chunk.fetch_add(1, Ordering::AcqRel);
+        let r0 = t * job.chunk;
+        if r0 >= job.nrows {
+            break;
+        }
+        let r1 = (r0 + job.chunk).min(job.nrows);
+        let mut base = 0usize;
+        for i in 0..job.n_mats {
+            let n = job.nrows_each[i];
+            let m0 = base;
+            let m1 = base + n;
+            let a = r0.max(m0);
+            let b = r1.min(m1);
+            if a < b {
+                // SAFETY: coordinator blocks until workers finish; pointers stay live.
+                let matrix = unsafe { &*(job.mats[i] as *const WeightMatrix<'_>) };
+                let out = unsafe { std::slice::from_raw_parts_mut(job.outs[i] as *mut f32, n) };
+                run_one_matvec(
+                    matrix,
+                    job.x_ptr,
+                    job.x_len,
+                    job.x_q8_ptr,
+                    job.x_q8_len,
+                    job.job_kind,
+                    a - m0,
+                    b - m0,
+                    &mut out[a - m0..b - m0],
+                );
+            }
+            base = m1;
         }
     }
 }

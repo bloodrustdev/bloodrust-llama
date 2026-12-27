@@ -1,12 +1,15 @@
 use kernels::kv_cache::KvCache;
-use kernels::transform::{grouped_query_attention_step, rmsnorm, rope_inplace, swiglu_inplace};
+use kernels::transform::{
+    add_inplace, grouped_query_attention_step, grouped_query_attention_step_kv_f16, rmsnorm,
+    rope_inplace, swiglu_inplace,
+};
 
 use crate::config::ModelConfig;
 use crate::error::{EngineError, Result};
-use crate::matvec::{embed_row, matvec_parallel};
+use crate::matvec::{embed_row, matvec_fused_parallel, matvec_parallel};
 use crate::scratch::ScratchBuffers;
 use crate::thread_pool::MatvecThreadPool;
-use crate::weights::ModelWeights;
+use crate::weights::{ModelWeights, WeightMatrix};
 
 pub struct EngineOptions {
     pub threads: usize,
@@ -88,13 +91,11 @@ impl<'a> InferenceEngine<'a> {
             self.forward_layer(layer_i, pos, threads)?;
         }
 
-        self.weights
-            .output_norm
-            .copy_norm_weights(&mut self.scratch.norm_weight);
+        copy_or_borrow_norm(self.weights.output_norm, &mut self.scratch.norm_weight);
         rmsnorm(
             &mut self.scratch.xb,
             &self.scratch.x,
-            &self.scratch.norm_weight,
+            norm_weights(self.weights.output_norm, &self.scratch.norm_weight),
             eps,
         );
 
@@ -115,41 +116,25 @@ impl<'a> InferenceEngine<'a> {
     fn forward_layer(&mut self, layer_i: usize, pos: usize, threads: usize) -> Result<()> {
         let cfg = &self.config;
         let layer = self.weights.layers[layer_i];
-        layer
-            .attn_norm
-            .copy_norm_weights(&mut self.scratch.norm_weight);
+        copy_or_borrow_norm(layer.attn_norm, &mut self.scratch.norm_weight);
         rmsnorm(
             &mut self.scratch.xb,
             &self.scratch.x,
-            &self.scratch.norm_weight,
+            norm_weights(layer.attn_norm, &self.scratch.norm_weight),
             cfg.rms_norm_eps,
         );
 
-        matvec_parallel(
+        matvec_fused_parallel(
             &self.pool,
-            &layer.attn_q,
+            &[&layer.attn_q, &layer.attn_k, &layer.attn_v],
             &self.scratch.xb,
             &mut self.scratch.x_q8,
             &mut self.scratch.x_q8_k,
-            &mut self.scratch.q,
-            threads,
-        )?;
-        matvec_parallel(
-            &self.pool,
-            &layer.attn_k,
-            &self.scratch.xb,
-            &mut self.scratch.x_q8,
-            &mut self.scratch.x_q8_k,
-            &mut self.scratch.k,
-            threads,
-        )?;
-        matvec_parallel(
-            &self.pool,
-            &layer.attn_v,
-            &self.scratch.xb,
-            &mut self.scratch.x_q8,
-            &mut self.scratch.x_q8_k,
-            &mut self.scratch.v,
+            &mut [
+                &mut self.scratch.q,
+                &mut self.scratch.k,
+                &mut self.scratch.v,
+            ],
             threads,
         )?;
 
@@ -197,31 +182,34 @@ impl<'a> InferenceEngine<'a> {
         let seq_len = cache_pos + 1;
         let attn_scratch = &mut self.scratch.attn_scores[..seq_len];
 
-        let kv_dim = cfg.head_count_kv * cfg.head_dim;
-        let v_dim = cfg.head_count_kv * cfg.value_head_dim;
-        let prefix = cache_pos * kv_dim;
-        let v_prefix = cache_pos * v_dim;
-        if cache_pos > 0 {
-            self.kv
-                .layer_k_f32_scratch(layer_i, &mut self.scratch.kv_k[..prefix]);
-            self.kv
-                .layer_v_f32_scratch(layer_i, &mut self.scratch.kv_v[..v_prefix]);
-        }
-        self.scratch.kv_k[prefix..prefix + kv_dim].copy_from_slice(&self.scratch.k);
-        self.scratch.kv_v[v_prefix..v_prefix + v_dim].copy_from_slice(&self.scratch.v);
         debug_assert_eq!(cfg.value_head_dim, cfg.head_dim);
-        grouped_query_attention_step(
-            &mut self.scratch.attn,
-            &self.scratch.q,
-            &self.scratch.kv_k[..seq_len * kv_dim],
-            &self.scratch.kv_v[..seq_len * v_dim],
-            cache_pos,
-            cfg.head_count,
-            cfg.head_count_kv,
-            cfg.head_dim,
-            scale,
-            attn_scratch,
-        );
+        if self.kv.is_f16() {
+            grouped_query_attention_step_kv_f16(
+                &mut self.scratch.attn,
+                &self.scratch.q,
+                self.kv.layer_k_f16_npos(layer_i, seq_len),
+                self.kv.layer_v_f16_npos(layer_i, seq_len),
+                cache_pos,
+                cfg.head_count,
+                cfg.head_count_kv,
+                cfg.head_dim,
+                scale,
+                attn_scratch,
+            );
+        } else {
+            grouped_query_attention_step(
+                &mut self.scratch.attn,
+                &self.scratch.q,
+                self.kv.layer_k_f32_npos(layer_i, seq_len),
+                self.kv.layer_v_f32_npos(layer_i, seq_len),
+                cache_pos,
+                cfg.head_count,
+                cfg.head_count_kv,
+                cfg.head_dim,
+                scale,
+                attn_scratch,
+            );
+        }
 
         matvec_parallel(
             &self.pool,
@@ -232,36 +220,23 @@ impl<'a> InferenceEngine<'a> {
             &mut self.scratch.xb2,
             threads,
         )?;
-        for i in 0..cfg.embedding_length {
-            self.scratch.x[i] += self.scratch.xb2[i];
-        }
+        add_inplace(&mut self.scratch.x, &self.scratch.xb2);
 
-        layer
-            .ffn_norm
-            .copy_norm_weights(&mut self.scratch.norm_weight);
+        copy_or_borrow_norm(layer.ffn_norm, &mut self.scratch.norm_weight);
         rmsnorm(
             &mut self.scratch.xb,
             &self.scratch.x,
-            &self.scratch.norm_weight,
+            norm_weights(layer.ffn_norm, &self.scratch.norm_weight),
             cfg.rms_norm_eps,
         );
 
-        matvec_parallel(
+        matvec_fused_parallel(
             &self.pool,
-            &layer.ffn_gate,
+            &[&layer.ffn_gate, &layer.ffn_up],
             &self.scratch.xb,
             &mut self.scratch.x_q8,
             &mut self.scratch.x_q8_k,
-            &mut self.scratch.gate,
-            threads,
-        )?;
-        matvec_parallel(
-            &self.pool,
-            &layer.ffn_up,
-            &self.scratch.xb,
-            &mut self.scratch.x_q8,
-            &mut self.scratch.x_q8_k,
-            &mut self.scratch.up,
+            &mut [&mut self.scratch.gate, &mut self.scratch.up],
             threads,
         )?;
         swiglu_inplace(&mut self.scratch.gate, &self.scratch.up);
@@ -274,11 +249,19 @@ impl<'a> InferenceEngine<'a> {
             &mut self.scratch.xb2,
             threads,
         )?;
-        for i in 0..cfg.embedding_length {
-            self.scratch.x[i] += self.scratch.xb2[i];
-        }
+        add_inplace(&mut self.scratch.x, &self.scratch.xb2);
         Ok(())
     }
+}
+
+fn copy_or_borrow_norm(weight: WeightMatrix<'_>, scratch: &mut [f32]) {
+    if weight.f32_weights().is_none() {
+        weight.copy_norm_weights(scratch);
+    }
+}
+
+fn norm_weights<'a>(weight: WeightMatrix<'a>, scratch: &'a [f32]) -> &'a [f32] {
+    weight.f32_weights().unwrap_or(scratch)
 }
 
 fn apply_per_head_norm(

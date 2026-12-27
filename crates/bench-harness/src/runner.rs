@@ -23,6 +23,7 @@ pub struct BenchConfig {
     pub logit_tolerance: f32,
     pub model_path: Option<PathBuf>,
     pub llama_bin: Option<PathBuf>,
+    pub threads: Option<usize>,
 }
 
 impl Default for BenchConfig {
@@ -34,6 +35,7 @@ impl Default for BenchConfig {
             logit_tolerance: 1e-5,
             model_path: None,
             llama_bin: None,
+            threads: None,
         }
     }
 }
@@ -72,10 +74,22 @@ pub fn run_bench(config: &BenchConfig) -> BenchReport {
 
     if let Some(ref model) = config.model_path {
         for _ in 0..config.warmup {
-            let _ = measured_timed_iteration(model, bench_prompt, fx.seed, bench_decode);
+            let _ = measured_timed_iteration(
+                model,
+                bench_prompt,
+                fx.seed,
+                bench_decode,
+                config.threads,
+            );
         }
         for _ in 0..config.runs {
-            let sample = measured_timed_iteration(model, bench_prompt, fx.seed, bench_decode);
+            let sample = measured_timed_iteration(
+                model,
+                bench_prompt,
+                fx.seed,
+                bench_decode,
+                config.threads,
+            );
             cold_samples.push(sample.cold_start_ms);
             prefill_samples.push(sample.prefill_tok_s);
             decode_samples.push(sample.decode_tok_s);
@@ -168,9 +182,10 @@ fn measured_timed_iteration(
     prompt_text: &str,
     seed: u64,
     decode_n: usize,
+    threads: Option<usize>,
 ) -> IterationSample {
     let cold_start_ms = measure_model_cold_start_ms(model_path);
-    let stats = run_engine_bench(model_path, prompt_text, seed, decode_n);
+    let stats = run_engine_bench(model_path, prompt_text, seed, decode_n, threads);
     IterationSample {
         cold_start_ms,
         prefill_tok_s: stats.prefill_tok_s,
@@ -189,6 +204,7 @@ fn run_engine_bench(
     prompt_text: &str,
     seed: u64,
     decode_n: usize,
+    threads: Option<usize>,
 ) -> engine::GenerationStats {
     let model = Model::open(model_path).expect("open gguf model");
     let gguf = GgufFile::open(model_path).expect("open gguf metadata");
@@ -197,7 +213,7 @@ fn run_engine_bench(
         .encode(prompt_text, tok.config().add_bos)
         .expect("encode prompt");
     let mut engine = model
-        .engine(default_engine_options(None, false))
+        .engine(default_engine_options(threads, false))
         .expect("engine");
     let gen = GenerateConfig {
         max_tokens: decode_n,

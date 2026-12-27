@@ -7,6 +7,15 @@ use crate::fp16::f32_to_f16;
 pub fn quantize_row_q8_0(x: &[f32], blocks: &mut [BlockQ8_0]) {
     let nblocks = blocks.len();
     debug_assert!(nblocks * QK8_0 >= x.len());
+    #[cfg(target_arch = "x86_64")]
+    if nblocks * QK8_0 == x.len()
+        && std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("fma")
+    {
+        // SAFETY: AVX2 checked above and the row length is an exact block multiple.
+        unsafe { crate::simd::x86_quant::quantize_row_q8_0(x, blocks) };
+        return;
+    }
     for (bi, block) in blocks.iter_mut().enumerate().take(nblocks) {
         let off = bi * QK8_0;
         let end = (off + QK8_0).min(x.len());
