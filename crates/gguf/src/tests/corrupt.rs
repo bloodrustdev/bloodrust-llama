@@ -1,5 +1,5 @@
-use super::fixture::{GgufBuilder, TensorSpec};
 use crate::error::GgufError;
+use crate::fixture::{GgufBuilder, TensorSpec};
 use crate::{GgmlType, GgufFileView};
 
 #[test]

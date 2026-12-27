@@ -1,4 +1,4 @@
-use super::fixture::{GgufBuilder, TensorSpec};
+use crate::fixture::{GgufBuilder, TensorSpec};
 use crate::{GgmlType, GgufFile, GgufFileView, MetadataValue};
 use tempfile::NamedTempFile;
 

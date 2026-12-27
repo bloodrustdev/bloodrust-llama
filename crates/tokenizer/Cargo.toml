@@ -1,0 +1,17 @@
+[package]
+name = "tokenizer"
+description = "GGUF-backed BPE and SentencePiece tokenizer for bloodrust-llama"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gguf = { path = "../gguf" }
+regex = "1.10.6"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3.10.1"

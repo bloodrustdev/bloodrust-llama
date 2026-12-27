@@ -1,6 +1,7 @@
 //! bloodrust-llama command line.
 
 mod info;
+mod tokenize;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -15,7 +16,7 @@ USAGE:
 
 COMMANDS:
     info <model.gguf>     Print GGUF metadata and tensor descriptors
-    tokenize <text>       Tokenize text with the model's tokenizer
+    tokenize <model.gguf> <text>   Tokenize or decode with the model tokenizer
     generate              Generate tokens from a prompt
     bench [OPTIONS]       Run benchmark and parity receipt harness
     help                  Print this help
@@ -34,7 +35,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("info") => cmd_info(&mut args),
-        Some("tokenize") => stub("tokenize"),
+        Some("tokenize") => cmd_tokenize(&mut args),
         Some("generate") => stub("generate"),
         Some("bench") => {
             let rest: Vec<String> = args.collect();
@@ -213,6 +214,50 @@ fn resolve_bench_binary(explicit: Option<PathBuf>) -> PathBuf {
         return exe;
     }
     release
+}
+
+fn cmd_tokenize(args: &mut impl Iterator<Item = String>) -> ExitCode {
+    let mut ids_flag = false;
+    let mut decode_flag = false;
+    let mut path = None;
+    let mut text_parts: Vec<String> = Vec::new();
+    for arg in args {
+        if arg == "--ids" {
+            ids_flag = true;
+            continue;
+        }
+        if arg == "--decode" {
+            decode_flag = true;
+            continue;
+        }
+        if path.is_none() {
+            path = Some(arg);
+        } else {
+            text_parts.push(arg);
+        }
+    }
+    let Some(path) = path else {
+        eprintln!("tokenize: missing model path");
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let text = text_parts.join(" ");
+    if !decode_flag && text.is_empty() {
+        eprintln!("tokenize: missing text");
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    let opts = tokenize::Options {
+        ids: ids_flag,
+        decode: decode_flag,
+    };
+    match tokenize::run(std::path::Path::new(&path), &text, &opts) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("tokenize: {e}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn stub(name: &str) -> ExitCode {

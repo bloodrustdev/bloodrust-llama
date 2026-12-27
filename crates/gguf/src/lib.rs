@@ -4,6 +4,7 @@
 //! aligned per `general.alignment` (default 32 bytes).
 
 mod error;
+mod fixture;
 mod ggml_type;
 mod model;
 mod reader;
@@ -14,6 +15,7 @@ mod value;
 mod tests;
 
 pub use error::{GgufError, Result};
+pub use fixture::{GgufBuilder, TensorSpec};
 pub use ggml_type::{nelements, GgmlType, GGML_MAX_DIMS};
 pub use model::{
     compute_stats, GgufFile, GgufFileView, ModelStats, TypeStats, GGUF_DEFAULT_ALIGNMENT,
