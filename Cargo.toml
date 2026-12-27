@@ -2,6 +2,7 @@
 members = [
     "crates/bench-harness",
     "crates/bloodrust-llama",
+    "crates/engine",
     "crates/gguf",
     "crates/kernels",
     "crates/tokenizer",

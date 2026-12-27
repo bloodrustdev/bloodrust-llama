@@ -1,6 +1,7 @@
 //! bloodrust-llama command line.
 
 mod info;
+mod run;
 mod tokenize;
 
 use std::path::PathBuf;
@@ -17,7 +18,8 @@ USAGE:
 COMMANDS:
     info <model.gguf>     Print GGUF metadata and tensor descriptors
     tokenize <model.gguf> <text>   Tokenize or decode with the model tokenizer
-    generate              Generate tokens from a prompt
+    run <model.gguf>      Generate tokens from a prompt (GGUF inference)
+    generate              Alias for run
     bench [OPTIONS]       Run benchmark and parity receipt harness
     help                  Print this help
 
@@ -29,6 +31,7 @@ BENCH OPTIONS:
     --markdown            Print Markdown table to stdout
     --parity-only         Run golden / llama.cpp parity checks only
     --verify-honesty      Verify PIE and unwind tables, then exit
+    --model <PATH.gguf>   Use real GGUF inference for timed tok/s (measured)
 ";
 
 fn main() -> ExitCode {
@@ -36,7 +39,7 @@ fn main() -> ExitCode {
     match args.next().as_deref() {
         Some("info") => cmd_info(&mut args),
         Some("tokenize") => cmd_tokenize(&mut args),
-        Some("generate") => stub("generate"),
+        Some("run") | Some("generate") => cmd_run(&mut args),
         Some("bench") => {
             let rest: Vec<String> = args.collect();
             run_bench_command(&rest)
@@ -79,10 +82,19 @@ fn run_bench_command(args: &[String]) -> ExitCode {
     let mut print_md = false;
     let mut parity_only = false;
     let mut verify_honesty = false;
+    let mut model_path: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--model" => {
+                i += 1;
+                let Some(path) = args.get(i) else {
+                    eprintln!("bench: --model requires a path");
+                    return ExitCode::from(2);
+                };
+                model_path = Some(PathBuf::from(path));
+            }
             "--binary" => {
                 i += 1;
                 let Some(path) = args.get(i) else {
@@ -178,6 +190,7 @@ fn run_bench_command(args: &[String]) -> ExitCode {
         runs,
         warmup,
         logit_tolerance: 1e-5,
+        model_path,
     };
     let report = run_bench(&config);
 
@@ -260,9 +273,116 @@ fn cmd_tokenize(args: &mut impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
-fn stub(name: &str) -> ExitCode {
-    eprintln!("{name}: not implemented yet (Phase 1 scaffold)");
-    ExitCode::from(3)
+fn cmd_run(args: &mut impl Iterator<Item = String>) -> ExitCode {
+    let raw: Vec<String> = args.collect();
+    let mut path = None;
+    let mut prompt = String::new();
+    let mut max_tokens = 128_usize;
+    let mut temperature = 0.0_f32;
+    let mut top_k = 0_usize;
+    let mut top_p = 1.0_f32;
+    let mut min_p = 0.0_f32;
+    let mut repeat_penalty = 1.0_f32;
+    let mut seed = 0_u64;
+    let mut threads = None;
+    let mut fp16_kv = false;
+    let mut no_bos = false;
+    let mut stats = false;
+
+    let mut i = 0;
+    while i < raw.len() {
+        let flag = raw[i].as_str();
+        if flag == "-p" || flag == "--prompt" {
+            i += 1;
+            if let Some(v) = raw.get(i) {
+                prompt.clone_from(v);
+            }
+        } else if flag == "-n" || flag == "--max-tokens" {
+            i += 1;
+            if let Some(v) = raw.get(i) {
+                max_tokens = v.parse().unwrap_or(128);
+            }
+        } else if flag == "--temp" {
+            i += 1;
+            if let Some(v) = raw.get(i) {
+                temperature = v.parse().unwrap_or(0.0);
+            }
+        } else if flag == "--top-k" {
+            i += 1;
+            if let Some(v) = raw.get(i) {
+                top_k = v.parse().unwrap_or(0);
+            }
+        } else if flag == "--top-p" {
+            i += 1;
+            if let Some(v) = raw.get(i) {
+                top_p = v.parse().unwrap_or(1.0);
+            }
+        } else if flag == "--min-p" {
+            i += 1;
+            if let Some(v) = raw.get(i) {
+                min_p = v.parse().unwrap_or(0.0);
+            }
+        } else if flag == "--repeat-penalty" {
+            i += 1;
+            if let Some(v) = raw.get(i) {
+                repeat_penalty = v.parse().unwrap_or(1.0);
+            }
+        } else if flag == "--seed" {
+            i += 1;
+            if let Some(v) = raw.get(i) {
+                seed = v.parse().unwrap_or(0);
+            }
+        } else if flag == "--threads" {
+            i += 1;
+            if let Some(v) = raw.get(i) {
+                threads = v.parse().ok();
+            }
+        } else if flag == "--fp16-kv" {
+            fp16_kv = true;
+        } else if flag == "--no-bos" {
+            no_bos = true;
+        } else if flag == "--stats" {
+            stats = true;
+        } else if path.is_none() {
+            path = Some(flag.to_string());
+        } else {
+            eprintln!("run: unknown flag or argument: {flag}");
+            return ExitCode::from(2);
+        }
+        i += 1;
+    }
+
+    let Some(path) = path else {
+        eprintln!("run: missing model path");
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    if prompt.is_empty() {
+        eprintln!("run: missing -p/--prompt");
+        return ExitCode::from(2);
+    }
+
+    let opts = run::RunOptions {
+        prompt,
+        max_tokens,
+        temperature,
+        top_k,
+        top_p,
+        min_p,
+        repeat_penalty,
+        seed,
+        threads,
+        fp16_kv,
+        no_bos,
+        stats,
+    };
+    match run::run(std::path::Path::new(&path), &opts) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("run: {e}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -271,7 +391,7 @@ mod tests {
 
     #[test]
     fn usage_lists_every_subcommand() {
-        for cmd in ["info", "tokenize", "generate", "bench"] {
+        for cmd in ["info", "tokenize", "run", "generate", "bench"] {
             assert!(USAGE.contains(cmd), "usage missing {cmd}");
         }
     }

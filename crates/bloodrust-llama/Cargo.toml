@@ -15,6 +15,10 @@ blood-kernels = ["kernels/blood-kernels"]
 
 [dependencies]
 bench-harness = { path = "../bench-harness" }
+engine = { path = "../engine" }
 gguf = { path = "../gguf" }
 kernels = { path = "../kernels" }
 tokenizer = { path = "../tokenizer" }
+
+[dev-dependencies]
+engine = { path = "../engine", features = ["fixtures"] }
