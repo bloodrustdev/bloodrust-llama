@@ -1,4 +1,6 @@
-//! bloodrust-llama command line. Phase 1 scaffold: subcommands are stubs.
+//! bloodrust-llama command line.
+
+mod info;
 
 use std::process::ExitCode;
 
@@ -19,7 +21,7 @@ COMMANDS:
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
-        Some("info") => stub("info"),
+        Some("info") => cmd_info(&mut args),
         Some("tokenize") => stub("tokenize"),
         Some("generate") => stub("generate"),
         Some("bench") => stub("bench"),
@@ -31,6 +33,24 @@ fn main() -> ExitCode {
             eprintln!("unknown command: {other}");
             eprint!("{USAGE}");
             ExitCode::from(2)
+        }
+    }
+}
+
+fn cmd_info(args: &mut impl Iterator<Item = String>) -> ExitCode {
+    let path = match args.next() {
+        Some(p) => p,
+        None => {
+            eprintln!("info: missing model path");
+            eprint!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match info::run(std::path::Path::new(&path)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("info: {e}");
+            ExitCode::from(1)
         }
     }
 }
