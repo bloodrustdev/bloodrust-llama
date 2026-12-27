@@ -55,6 +55,8 @@ fn x86_vnni_ready() -> bool {
 fn cpu_has_avxvnni() -> bool {
     // CPUID.(EAX=7,ECX=1):EAX[4] is AVX-VNNI.
     // SAFETY: CPUID is available on all x86_64 CPUs this engine targets.
+    // Newer rustc marks `__cpuid_count` safe; keep the block for 1.81.
+    #[allow(unused_unsafe)]
     let leaf = unsafe { core::arch::x86_64::__cpuid_count(7, 1) };
     leaf.eax & (1 << 4) != 0
 }
