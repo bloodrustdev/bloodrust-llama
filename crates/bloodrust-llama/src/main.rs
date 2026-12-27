@@ -32,6 +32,7 @@ BENCH OPTIONS:
     --parity-only         Run golden / llama.cpp parity checks only
     --verify-honesty      Verify PIE and unwind tables, then exit
     --model <PATH.gguf>   Use real GGUF inference for timed tok/s (measured)
+    --threads <N>         Matvec worker threads for timed inference
 ";
 
 fn main() -> ExitCode {
@@ -88,6 +89,7 @@ OPTIONS:
     --markdown            Print Markdown receipt
     --parity-only         Golden / llama.cpp mock parity only
     --verify-honesty      Verify PIE and unwind tables, then exit
+    --threads <N>         Matvec worker threads for timed inference
     --help                Print this help
 ";
 
@@ -106,6 +108,7 @@ fn run_bench_command(args: &[String]) -> ExitCode {
     let mut verify_honesty = false;
     let mut model_path: Option<PathBuf> = None;
     let mut llama_bin: Option<PathBuf> = None;
+    let mut threads: Option<usize> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -166,6 +169,20 @@ fn run_bench_command(args: &[String]) -> ExitCode {
             "--markdown" => print_md = true,
             "--parity-only" => parity_only = true,
             "--verify-honesty" => verify_honesty = true,
+            "--threads" => {
+                i += 1;
+                let Some(n) = args.get(i) else {
+                    eprintln!("bench: --threads requires a number");
+                    return ExitCode::from(2);
+                };
+                threads = match n.parse() {
+                    Ok(v) if v > 0 => Some(v),
+                    _ => {
+                        eprintln!("bench: invalid --threads value: {n}");
+                        return ExitCode::from(2);
+                    }
+                };
+            }
             flag => {
                 eprintln!("bench: unknown flag: {flag}");
                 return ExitCode::from(2);
@@ -223,6 +240,7 @@ fn run_bench_command(args: &[String]) -> ExitCode {
         logit_tolerance: 1e-5,
         model_path,
         llama_bin,
+        threads,
     };
     let report = run_bench(&config);
 
@@ -437,5 +455,6 @@ mod tests {
     fn usage_documents_bench_flags() {
         assert!(USAGE.contains("--parity-only"));
         assert!(USAGE.contains("--verify-honesty"));
+        assert!(USAGE.contains("--threads"));
     }
 }

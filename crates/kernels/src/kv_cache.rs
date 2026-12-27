@@ -180,8 +180,18 @@ impl KvCache {
     }
 
     pub fn layer_k_f32(&self, layer: usize) -> &[f32] {
+        self.layer_k_f32_npos(layer, self.len)
+    }
+
+    pub fn layer_v_f32(&self, layer: usize) -> &[f32] {
+        self.layer_v_f32_npos(layer, self.len)
+    }
+
+    /// K rows for positions `[0, npos)` after the current token has been written at `len`.
+    pub fn layer_k_f32_npos(&self, layer: usize, npos: usize) -> &[f32] {
+        debug_assert!(npos <= self.capacity);
         let off = self.layer_offset(layer, 0);
-        let hd = self.len * self.n_kv_heads * self.head_dim;
+        let hd = npos * self.n_kv_heads * self.head_dim;
         match &self.storage {
             KvStorage::F32 { k, .. } => &k[off..off + hd],
             KvStorage::F16 { .. } => {
@@ -190,13 +200,38 @@ impl KvCache {
         }
     }
 
-    pub fn layer_v_f32(&self, layer: usize) -> &[f32] {
+    pub fn layer_v_f32_npos(&self, layer: usize, npos: usize) -> &[f32] {
+        debug_assert!(npos <= self.capacity);
         let off = self.layer_offset(layer, 0);
-        let hd = self.len * self.n_kv_heads * self.head_dim;
+        let hd = npos * self.n_kv_heads * self.head_dim;
         match &self.storage {
             KvStorage::F32 { v, .. } => &v[off..off + hd],
             KvStorage::F16 { .. } => {
                 panic!("layer_v_f32 requires F32 storage");
+            }
+        }
+    }
+
+    pub fn layer_k_f16_npos(&self, layer: usize, npos: usize) -> &[u16] {
+        debug_assert!(npos <= self.capacity);
+        let off = self.layer_offset(layer, 0);
+        let hd = npos * self.n_kv_heads * self.head_dim;
+        match &self.storage {
+            KvStorage::F16 { k, .. } => &k[off..off + hd],
+            KvStorage::F32 { .. } => {
+                panic!("layer_k_f16 requires F16 storage");
+            }
+        }
+    }
+
+    pub fn layer_v_f16_npos(&self, layer: usize, npos: usize) -> &[u16] {
+        debug_assert!(npos <= self.capacity);
+        let off = self.layer_offset(layer, 0);
+        let hd = npos * self.n_kv_heads * self.head_dim;
+        match &self.storage {
+            KvStorage::F16 { v, .. } => &v[off..off + hd],
+            KvStorage::F32 { .. } => {
+                panic!("layer_v_f16 requires F16 storage");
             }
         }
     }

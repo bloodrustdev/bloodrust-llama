@@ -4,6 +4,16 @@
 pub fn rmsnorm(out: &mut [f32], x: &[f32], weight: &[f32], eps: f32) {
     debug_assert_eq!(out.len(), x.len());
     debug_assert_eq!(weight.len(), x.len());
+    #[cfg(target_arch = "x86_64")]
+    if simd_math_ready() && x.len() >= 8 {
+        // SAFETY: AVX2+FMA checked above.
+        unsafe { rmsnorm_avx2(out, x, weight, eps) };
+        return;
+    }
+    rmsnorm_scalar(out, x, weight, eps);
+}
+
+fn rmsnorm_scalar(out: &mut [f32], x: &[f32], weight: &[f32], eps: f32) {
     let mut sum = 0.0_f32;
     for &v in x {
         sum += v * v;
@@ -12,6 +22,110 @@ pub fn rmsnorm(out: &mut [f32], x: &[f32], weight: &[f32], eps: f32) {
     let inv = 1.0 / rms;
     for i in 0..x.len() {
         out[i] = x[i] * inv * weight[i];
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn rmsnorm_avx2(out: &mut [f32], x: &[f32], weight: &[f32], eps: f32) {
+    use core::arch::x86_64::*;
+    let n = x.len();
+    let mut acc = _mm256_setzero_ps();
+    let mut i = 0usize;
+    while i + 8 <= n {
+        // SAFETY: i + 8 <= n.
+        let v = unsafe { _mm256_loadu_ps(x.as_ptr().add(i)) };
+        acc = _mm256_fmadd_ps(v, v, acc);
+        i += 8;
+    }
+    let mut tmp = [0.0_f32; 8];
+    _mm256_storeu_ps(tmp.as_mut_ptr(), acc);
+    let mut sum = tmp.iter().sum::<f32>();
+    while i < n {
+        sum += x[i] * x[i];
+        i += 1;
+    }
+    let inv = 1.0 / (sum / n as f32 + eps).sqrt();
+    let vinv = _mm256_set1_ps(inv);
+    i = 0;
+    while i + 8 <= n {
+        // SAFETY: i + 8 <= n.
+        let vx = unsafe { _mm256_loadu_ps(x.as_ptr().add(i)) };
+        let vw = unsafe { _mm256_loadu_ps(weight.as_ptr().add(i)) };
+        let o = _mm256_mul_ps(_mm256_mul_ps(vx, vinv), vw);
+        unsafe { _mm256_storeu_ps(out.as_mut_ptr().add(i), o) };
+        i += 8;
+    }
+    while i < n {
+        out[i] = x[i] * inv * weight[i];
+        i += 1;
+    }
+}
+
+/// `out[i] += x[i]` residual add.
+pub fn add_inplace(out: &mut [f32], x: &[f32]) {
+    debug_assert_eq!(out.len(), x.len());
+    #[cfg(target_arch = "x86_64")]
+    if simd_math_ready() && out.len() >= 8 {
+        // SAFETY: AVX2+FMA checked above.
+        unsafe { add_inplace_avx2(out, x) };
+        return;
+    }
+    for (o, &v) in out.iter_mut().zip(x) {
+        *o += v;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn add_inplace_avx2(out: &mut [f32], x: &[f32]) {
+    use core::arch::x86_64::*;
+    let n = out.len();
+    let mut i = 0usize;
+    while i + 8 <= n {
+        // SAFETY: i + 8 <= n.
+        let a = unsafe { _mm256_loadu_ps(out.as_ptr().add(i)) };
+        let b = unsafe { _mm256_loadu_ps(x.as_ptr().add(i)) };
+        unsafe { _mm256_storeu_ps(out.as_mut_ptr().add(i), _mm256_add_ps(a, b)) };
+        i += 8;
+    }
+    while i < n {
+        out[i] += x[i];
+        i += 1;
+    }
+}
+
+/// `out[i] += w * v[i]`.
+pub fn axpy_inplace(out: &mut [f32], w: f32, v: &[f32]) {
+    debug_assert_eq!(out.len(), v.len());
+    #[cfg(target_arch = "x86_64")]
+    if simd_math_ready() && out.len() >= 8 {
+        // SAFETY: AVX2+FMA checked above.
+        unsafe { axpy_inplace_avx2(out, w, v) };
+        return;
+    }
+    for (o, &vi) in out.iter_mut().zip(v) {
+        *o += w * vi;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn axpy_inplace_avx2(out: &mut [f32], w: f32, v: &[f32]) {
+    use core::arch::x86_64::*;
+    let n = out.len();
+    let vw = _mm256_set1_ps(w);
+    let mut i = 0usize;
+    while i + 8 <= n {
+        // SAFETY: i + 8 <= n.
+        let a = unsafe { _mm256_loadu_ps(out.as_ptr().add(i)) };
+        let b = unsafe { _mm256_loadu_ps(v.as_ptr().add(i)) };
+        unsafe { _mm256_storeu_ps(out.as_mut_ptr().add(i), _mm256_fmadd_ps(vw, b, a)) };
+        i += 8;
+    }
+    while i < n {
+        out[i] += w * v[i];
+        i += 1;
     }
 }
 
@@ -154,12 +268,6 @@ unsafe fn softmax_inplace_avx2(x: &mut [f32]) {
     }
 }
 
-#[inline]
-fn rope_freq(pos: usize, dim: usize, head_dim: usize, freq_base: f32) -> f32 {
-    let exponent = dim as f32 / head_dim as f32;
-    pos as f32 / freq_base.powf(exponent)
-}
-
 /// Rotary position embedding in-place on `q` and `k`.
 ///
 /// `neox_style == false`: Llama interleaved pairs `(i, i + head_dim/2)`.
@@ -190,11 +298,16 @@ fn apply_rope_buffer(
     neox_style: bool,
 ) {
     let half = head_dim / 2;
+    let mut denom = [0.0_f32; 256];
+    debug_assert!(half <= denom.len());
+    for (i, slot) in denom.iter_mut().enumerate().take(half) {
+        *slot = freq_base.powf((2 * i) as f32 / head_dim as f32);
+    }
     for h in 0..n_heads {
         let head = &mut buf[h * head_dim..(h + 1) * head_dim];
         if neox_style {
-            for i in 0..half {
-                let theta = rope_freq(pos, 2 * i, head_dim, freq_base);
+            for (i, &d) in denom.iter().enumerate().take(half) {
+                let theta = pos as f32 / d;
                 let (sin, cos) = theta.sin_cos();
                 let x0 = head[i];
                 let x1 = head[i + half];
@@ -202,8 +315,8 @@ fn apply_rope_buffer(
                 head[i + half] = x0 * sin + x1 * cos;
             }
         } else {
-            for i in 0..half {
-                let theta = rope_freq(pos, 2 * i, head_dim, freq_base);
+            for (i, &d) in denom.iter().enumerate().take(half) {
+                let theta = pos as f32 / d;
                 let (sin, cos) = theta.sin_cos();
                 let i0 = 2 * i;
                 let i1 = 2 * i + 1;
@@ -250,7 +363,7 @@ pub fn grouped_query_attention_step(
         for (t, score) in scores.iter_mut().enumerate().take(seq_len) {
             let k_off = (t * n_kv_heads + kv_h) * head_dim;
             let k_vec = &k_cache[k_off..k_off + head_dim];
-            *score = scale * crate::dequant::vec_dot_f32(q_head, k_vec);
+            *score = scale * crate::dispatch::vec_dot_f32(q_head, k_vec);
         }
         softmax_inplace(scores);
         let out_head = &mut out[h * head_dim..(h + 1) * head_dim];
@@ -258,9 +371,7 @@ pub fn grouped_query_attention_step(
         for (t, &w) in scores.iter().enumerate().take(seq_len) {
             let v_off = (t * n_kv_heads + kv_h) * head_dim;
             let v_vec = &v_cache[v_off..v_off + head_dim];
-            for i in 0..head_dim {
-                out_head[i] += w * v_vec[i];
-            }
+            axpy_inplace(out_head, w, v_vec);
         }
     }
 }
