@@ -1,0 +1,24 @@
+{
+  "passed": false,
+  "tolerance": 0.05,
+  "count": 151936,
+  "max_absolute_error": 0.8163928985595703,
+  "rms_error": 0.3196607986866675,
+  "worst_index": 118595,
+  "actual": 7.298045635223389,
+  "expected": 6.481652736663818,
+  "prompt_ids": [
+    785,
+    6722,
+    315,
+    9625,
+    374
+  ],
+  "oracle_gpu_layers": 99,
+  "oracle_kv": "f32",
+  "context": 2048,
+  "batch": 512,
+  "ubatch": 512,
+  "git_head": "7ed9a4836993fae14f905895295d3b3c22ce8ebd",
+  "bloodrust_probe_sha256": "72bd2d26a9cd3cdd3c1328d9af446d0527c4223d24d51ab97e1170c7fc2cc027"
+}

@@ -1,0 +1,18 @@
+[
+  {
+    "run": "0-bloodrust",
+    "metal_allocated_bytes": 4671258624
+  },
+  {
+    "run": "1-bloodrust",
+    "metal_allocated_bytes": 4671258624
+  },
+  {
+    "run": "2-bloodrust",
+    "metal_allocated_bytes": 4671258624
+  },
+  {
+    "run": "3-bloodrust",
+    "metal_allocated_bytes": 4671258624
+  }
+]

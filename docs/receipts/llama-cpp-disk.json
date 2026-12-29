@@ -1,0 +1,30 @@
+{
+  "files": {
+    "/opt/homebrew/Cellar/llama.cpp/0.8.0/bin/llama-cli": 33600,
+    "/opt/homebrew/Cellar/ggml/0.28.0/lib/libggml-base.0.28.0.dylib": 508912,
+    "/opt/homebrew/Cellar/libomp/23.1.5/lib/libomp.dylib": 725984,
+    "/opt/homebrew/Cellar/ggml/0.28.0/lib/libggml.0.28.0.dylib": 60128,
+    "/opt/homebrew/Cellar/llama.cpp/0.8.0/lib/libllama.0.8.0.dylib": 3433952,
+    "/opt/homebrew/Cellar/llama.cpp/0.8.0/lib/libllama-common.0.8.0.dylib": 5185104,
+    "/opt/homebrew/Cellar/openssl@4/4.1.0/lib/libcrypto.4.dylib": 4939376,
+    "/opt/homebrew/Cellar/openssl@4/4.1.0/lib/libssl.4.dylib": 996160,
+    "/opt/homebrew/Cellar/llama.cpp/0.8.0/lib/libmtmd.0.8.0.dylib": 1387632,
+    "/opt/homebrew/Cellar/llama.cpp/0.8.0/lib/libllama-server-impl.dylib": 6950688,
+    "/opt/homebrew/Cellar/llama.cpp/0.8.0/lib/libllama-cli-impl.dylib": 241088
+  },
+  "non_system_total_bytes": 24462624,
+  "system_shared_cache_dependencies": [
+    "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+    "/System/Library/Frameworks/Security.framework/Versions/A/Security",
+    "/usr/lib/libSystem.B.dylib",
+    "/usr/lib/libc++.1.dylib"
+  ],
+  "installed_backend_plugins": {
+    "/opt/homebrew/Cellar/ggml/0.28.0/libexec/libggml-blas.so": 58752,
+    "/opt/homebrew/Cellar/ggml/0.28.0/libexec/libggml-cpu-apple_m4.so": 572512,
+    "/opt/homebrew/Cellar/ggml/0.28.0/libexec/libggml-cpu-apple_m2_m3.so": 572528,
+    "/opt/homebrew/Cellar/ggml/0.28.0/libexec/libggml-cpu-apple_m1.so": 555984,
+    "/opt/homebrew/Cellar/ggml/0.28.0/libexec/libggml-metal.so": 5598416
+  },
+  "non_system_total_with_all_backend_plugins_bytes": 31820816
+}
