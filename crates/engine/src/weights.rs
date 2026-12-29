@@ -230,6 +230,7 @@ where
 }
 
 impl<'a> WeightMatrix<'a> {
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn expert(&self, index: usize, count: usize) -> Result<Self> {
         if count == 0 || index >= count || self.nrows % count != 0 || self.data.len() % count != 0 {
             return Err(EngineError::InvalidConfig("invalid expert tensor slice"));
