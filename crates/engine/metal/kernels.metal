@@ -29,8 +29,8 @@ gemv(device const uchar *w [[buffer(0)]], device const float *x [[buffer(1)]],
      constant uint &ty [[buffer(4)]], uint row [[threadgroup_position_in_grid]],
      uint lane [[thread_index_in_simdgroup]]) {
   ulong stride = ty == 0   ? ulong(cols) * 4
-                : ty == 1 ? ulong(cols) * 2
-                          : ulong(cols / 256) * (ty == 12 ? 144 : 210);
+                 : ty == 1 ? ulong(cols) * 2
+                           : ulong(cols / 256) * (ty == 12 ? 144 : 210);
   float v = 0;
   for (uint i = lane; i < cols; i += 32)
     v += weight(w + row * stride, i, ty) * x[i];
@@ -71,7 +71,48 @@ kernel void transform(device const float *a [[buffer(0)]],
       ss += a[j] * a[j];
     out[i] = a[i] * rsqrt(ss / n + f[0]) * b[i];
   }
-  if (op == 5) {uint dim=p[2],off=i/dim*dim;float ss=0;for(uint j=0;j<dim;j++)ss+=a[off+j]*a[off+j];out[i]=a[i]*rsqrt(ss/dim+f[0])*b[i%dim];}
+  if (op == 5) {
+    uint dim = p[2], off = i / dim * dim;
+    float ss = 0;
+    for (uint j = 0; j < dim; j++)
+      ss += a[off + j] * a[off + j];
+    out[i] = a[i] * rsqrt(ss / dim + f[0]) * b[i % dim];
+  }
+  if (op == 6) {
+    float probabilities[128];
+    float selected[128];
+    float mx = a[0];
+    for (uint j = 1; j < n; j++)
+      mx = max(mx, a[j]);
+    float denominator = 0;
+    for (uint j = 0; j < n; j++) {
+      probabilities[j] = exp(a[j] - mx);
+      denominator += probabilities[j];
+    }
+    for (uint j = 0; j < n; j++)
+      probabilities[j] /= denominator;
+    uint rank = 0;
+    for (uint j = 0; j < n; j++) {
+      uint r = 0;
+      for (uint k = 0; k < n; k++)
+        if (probabilities[k] > probabilities[j] ||
+            (probabilities[k] == probabilities[j] && k < j))
+          r++;
+      selected[r] = probabilities[j];
+      if (j == i)
+        rank = r;
+    }
+    if (rank >= p[2]) {
+      out[i] = 0;
+      return;
+    }
+    float total = 0;
+    for (uint j = 0; j < p[2]; j++)
+      total += selected[j];
+    out[i] = probabilities[i] / total;
+  }
+  if (op == 7)
+    out[i] = a[i] + f[0] * b[i];
   if (op == 1)
     out[i] = a[i] + b[i];
   if (op == 2)

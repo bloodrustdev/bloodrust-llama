@@ -453,3 +453,54 @@ mod wide_tests {
         }
     }
 }
+
+impl Metal {
+    pub fn route(&mut self, logits: &[f32], weights: &mut [f32], used: usize) -> Result<()> {
+        if logits.len() > 128
+            || logits.len() != weights.len()
+            || used == 0
+            || used > logits.len()
+            || logits.iter().any(|v| !v.is_finite())
+        {
+            return Err(EngineError::InvalidConfig("invalid MoE router input"));
+        }
+        self.transform(
+            logits,
+            &[0.],
+            &[0.],
+            weights,
+            [6, logits.len() as u32, used as u32, 0, 0, 0],
+            0.,
+        )
+    }
+    pub fn weighted_add(&mut self, out: &mut [f32], x: &[f32], weight: f32) -> Result<()> {
+        if out.len() != x.len() {
+            return Err(EngineError::InvalidConfig("MoE accumulation dimensions"));
+        }
+        let a = out.to_vec();
+        self.transform(&a, x, &[0.], out, [7, x.len() as u32, 0, 0, 0, 0], weight)
+    }
+}
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn router_top_k_normalizes_and_breaks_ties_by_index() {
+        let mut m = Metal::new().unwrap();
+        let mut out = [0.; 4];
+        m.route(&[1., 3., 3., -4.], &mut out, 2).unwrap();
+        assert_eq!(out, [0., 0.5, 0.5, 0.]);
+        m.route(&[1., 3., 3., -4.], &mut out, 1).unwrap();
+        assert_eq!(out, [0., 1., 0., 0.]);
+        m.route(&[1000., 999., -1000., 0.], &mut out, 2).unwrap();
+        assert!((out[0] - 0.7310586).abs() < 1e-6);
+        assert!((out.iter().sum::<f32>() - 1.).abs() < 1e-6);
+        assert!(m.route(&[f32::NAN, 0., 0., 0.], &mut out, 2).is_err());
+        m.route(&[-0., 0., -1., -2.], &mut out, 1).unwrap();
+        assert_eq!(out, [1., 0., 0., 0.]);
+        let mut sum = [1., 2., 3.];
+        m.weighted_add(&mut sum, &[2., 4., 6.], 0.25).unwrap();
+        assert_eq!(sum, [1.5, 3., 4.5]);
+    }
+}

@@ -30,6 +30,9 @@ pub fn run(path: &Path, opts: &RunOptions) -> io::Result<()> {
         }
         model.config.context_length = context_size;
     }
+    if matches!(model.config.arch, engine::Architecture::Qwen3Moe) && !opts.metal {
+        return Err(io_err("Qwen3 MoE requires --metal"));
+    }
     let tok = Tokenizer::from_gguf(&model.gguf).map_err(io_err)?;
 
     let add_bos = if opts.no_bos {

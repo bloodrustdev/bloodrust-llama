@@ -73,11 +73,20 @@ impl<'a> InferenceEngine<'a> {
                     &layer.attn_k,
                     &layer.attn_v,
                     &layer.attn_output,
-                    &layer.ffn_gate,
-                    &layer.ffn_up,
-                    &layer.ffn_down,
                 ] {
                     metal.prepare(weight)?;
+                }
+                if let Some(router) = layer.router {
+                    metal.prepare(&router)?;
+                    for i in 0..self.config.expert_count {
+                        for weight in [&layer.ffn_gate, &layer.ffn_up, &layer.ffn_down] {
+                            metal.prepare(&weight.expert(i, self.config.expert_count)?)?;
+                        }
+                    }
+                } else {
+                    for weight in [&layer.ffn_gate, &layer.ffn_up, &layer.ffn_down] {
+                        metal.prepare(weight)?;
+                    }
                 }
             }
             metal.prepare(&self.weights.output)?;
@@ -132,6 +141,9 @@ impl<'a> InferenceEngine<'a> {
             return self.forward_token_metal(token_id, pos);
         }
 
+        if matches!(self.config.arch, crate::Architecture::Qwen3Moe) {
+            return Err(EngineError::InvalidConfig("Qwen3 MoE requires Metal"));
+        }
         embed_row(&self.weights.token_embd, token_id, &mut self.scratch.x);
 
         let threads = self.threads;
@@ -366,11 +378,46 @@ impl<'a> InferenceEngine<'a> {
                 norm_weights(layer.ffn_norm, &s.norm_weight),
                 cfg.rms_norm_eps,
             )?;
-            metal.matvec(&layer.ffn_gate, &s.xb, &mut s.gate)?;
-            metal.matvec(&layer.ffn_up, &s.xb, &mut s.up)?;
-            metal.swiglu(&mut s.gate, &s.up)?;
-            metal.matvec(&layer.ffn_down, &s.gate, &mut s.xb2)?;
-            metal.add(&mut s.x, &s.xb2)?;
+            if let Some(router) = layer.router {
+                let mut logits = vec![0.; cfg.expert_count];
+                let mut weights = vec![0.; cfg.expert_count];
+                metal.matvec(&router, &s.xb, &mut logits)?;
+                metal.route(&logits, &mut weights, cfg.expert_used_count)?;
+                let mut indices: Vec<usize> = (0..cfg.expert_count).collect();
+                indices.sort_by(|&a, &b| {
+                    weights[b]
+                        .partial_cmp(&weights[a])
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then(a.cmp(&b))
+                });
+                let mut sum = vec![0.; cfg.embedding_length];
+                for &expert in &indices[..cfg.expert_used_count] {
+                    metal.matvec(
+                        &layer.ffn_gate.expert(expert, cfg.expert_count)?,
+                        &s.xb,
+                        &mut s.gate,
+                    )?;
+                    metal.matvec(
+                        &layer.ffn_up.expert(expert, cfg.expert_count)?,
+                        &s.xb,
+                        &mut s.up,
+                    )?;
+                    metal.swiglu(&mut s.gate, &s.up)?;
+                    metal.matvec(
+                        &layer.ffn_down.expert(expert, cfg.expert_count)?,
+                        &s.gate,
+                        &mut s.xb2,
+                    )?;
+                    metal.weighted_add(&mut sum, &s.xb2, weights[expert])?;
+                }
+                metal.add(&mut s.x, &sum)?;
+            } else {
+                metal.matvec(&layer.ffn_gate, &s.xb, &mut s.gate)?;
+                metal.matvec(&layer.ffn_up, &s.xb, &mut s.up)?;
+                metal.swiglu(&mut s.gate, &s.up)?;
+                metal.matvec(&layer.ffn_down, &s.gate, &mut s.xb2)?;
+                metal.add(&mut s.x, &s.xb2)?;
+            }
         }
         copy_or_borrow_norm(self.weights.output_norm, &mut s.norm_weight);
         metal.rmsnorm(

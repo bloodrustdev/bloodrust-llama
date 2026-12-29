@@ -64,3 +64,19 @@ to RSS can double-count resident pages. The cached Metal allocations and GGUF
 mapping size are additional accounting evidence, not values to sum blindly.
 System framework bytes in the macOS shared cache are not included in executable
 sizes. The oracle dependency inventory separately includes its backend plugins.
+
+
+## Qwen3 mixture of experts
+
+The Metal path recognises `qwen3moe`, loads rank-three expert banks, and uses the
+model's expert count, active count and per-expert hidden width. Router matrix
+products, softmax weights and weighted expert accumulation execute on Metal.
+The host orders expert indices for dispatch. CPU MoE execution is rejected
+explicitly. Dense CPU inference is unchanged.
+
+The full-logit diagnostic is independent of the token harness. Build
+`cargo build --release -p engine --example metal_logits` and compile
+`scripts/oracle_logits.cpp` against the installed llama.cpp headers and libraries.
+Both probes take `MODEL OUTPUT TOKEN_ID...` and emit little-endian f32 vectors.
+Use `scripts/compare_logits.py ACTUAL EXPECTED --tolerance 0.05`. A mismatch
+returns a nonzero exit status and reports its index and values.

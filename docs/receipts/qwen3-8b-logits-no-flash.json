@@ -1,0 +1,10 @@
+{
+  "passed": false,
+  "tolerance": 0.05,
+  "count": 151936,
+  "max_absolute_error": 0.13734912872314453,
+  "rms_error": 0.03423964598662488,
+  "worst_index": 99459,
+  "actual": 10.472076416015625,
+  "expected": 10.60942554473877
+}

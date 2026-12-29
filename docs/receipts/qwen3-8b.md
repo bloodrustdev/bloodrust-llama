@@ -67,8 +67,13 @@ must not be added to RSS because that double-counts allocations.
 
 The three-prompt token suite uses prompt lengths 5, 8 and 375, with 32 generated
 IDs each. The recorded token arrays and first-mismatch fields are in the adjacent
-parity JSON. Oracle-wide logits have not been compared: the current llama-cli
-harness exposes sampled IDs but not the complete logit vector.
+parity JSON. A separate full-logit probe against installed libllama fails the declared 0.05
+absolute tolerance on prompt IDs `[785, 6722, 315, 9625, 374]`. Across 151936 logits,
+maximum error is 0.1378507614 at index 99459: bloodrust 10.4720764160 versus oracle
+10.6099271774. RMS error is 0.0341777345. Switching oracle KV to f16 gives identical
+values; disabling flash attention still fails at maximum error 0.13734913.
+The cause remains unresolved. Full vectors came from Metal on both engines;
+this diagnostic supplements, and does not replace, the passing CLI token suite.
 
 Four explicit hardware tests cover quantised matrix products, transforms,
 128-dimensional grouped attention, and synthetic Qwen3 full-forward parity
@@ -78,3 +83,10 @@ regression evidence, not llama.cpp oracle-logit evidence.
 
 The backend stages buffers through the host and prefills serially. Persistent
 GPU buffers, graph submission and batched prefill remain performance work.
+
+Inspection of the oracle's Metal dequantization found different floating-point
+arithmetic: its Q4_K high-nibble path divides a half scale by `16.h` before
+conversion to float, and Q6_K subtracts a separately rounded zero point. Larger
+batched matrix kernels also use half intermediates. Our GEMV dequantizes into
+f32. These are candidate contributors, not a demonstrated root cause of the
+measured error; no tolerance was relaxed and no passing logit claim is made.

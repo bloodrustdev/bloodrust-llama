@@ -28,6 +28,7 @@ def main():
     p.add_argument('--oracle', default='/opt/homebrew/bin/llama-cli')
     p.add_argument('--output', required=True)
     p.add_argument('--tokens', type=int, default=32)
+    p.add_argument('--prompt-index', type=int, choices=range(3))
     args = p.parse_args()
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
@@ -35,6 +36,8 @@ def main():
                'Read the following notes carefully. ' + 'The garden contains apple trees, a stone wall, and a small pond. ' * 24 + 'Summarise the garden in one paragraph.']
     results = []
     for i, prompt in enumerate(prompts):
+        if args.prompt_index is not None and i != args.prompt_index:
+            continue
         common = ['-m', args.model, '-p', prompt, '-n', str(args.tokens), '-c', '2048',
                   '-ngl', '99', '--temp', '0', '--repeat-penalty', '1', '-st',
                   '--simple-io', '--reasoning', 'off', '--chat-template',
