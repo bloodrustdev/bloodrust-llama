@@ -96,6 +96,6 @@ pub unsafe fn vec_dot_q8_0_f32(b: &BlockQ8_0, x: &[f32]) -> f32 {
         acc = unsafe { vfmaq_f32(acc, vq, vx) };
         i += 4;
     }
-    unsafe { vaddvq_f32(acc) }
-    *d
+    // SAFETY: NEON availability is a caller precondition.
+    (unsafe { vaddvq_f32(acc) }) * d
 }

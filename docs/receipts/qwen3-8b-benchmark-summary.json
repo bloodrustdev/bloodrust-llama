@@ -1,0 +1,87 @@
+{
+  "bloodrust": {
+    "prefill_tok_s": {
+      "median": 3.53,
+      "minimum": 3.5,
+      "maximum": 3.53
+    },
+    "decode_tok_s": {
+      "median": 3.26,
+      "minimum": 3.25,
+      "maximum": 3.26
+    },
+    "peak_rss_bytes": {
+      "median": 9557032960,
+      "minimum": 9557016576,
+      "maximum": 9565110272
+    },
+    "peak_phys_footprint_bytes": {
+      "median": 4925169416,
+      "minimum": 4925136624,
+      "maximum": 4933246728
+    },
+    "ttft_compute_ms": {
+      "median": 103647.597,
+      "minimum": 103584.769,
+      "maximum": 104655.76
+    }
+  },
+  "llama-default": {
+    "prefill_tok_s": {
+      "median": 1155.718914003145,
+      "minimum": 1134.764086886964,
+      "maximum": 1158.9063217389928
+    },
+    "decode_tok_s": {
+      "median": 42.81939469951144,
+      "minimum": 39.195208575405886,
+      "maximum": 44.14652659401003
+    },
+    "peak_rss_bytes": {
+      "median": 5520965632,
+      "minimum": 5519458304,
+      "maximum": 5521145856
+    },
+    "peak_phys_footprint_bytes": {
+      "median": 484627136,
+      "minimum": 484578008,
+      "maximum": 484659880
+    },
+    "ttft_compute_ms": {
+      "median": 316.686,
+      "minimum": 315.815,
+      "maximum": 322.534
+    }
+  },
+  "llama-tuned": {
+    "prefill_tok_s": {
+      "median": 1118.4827750596678,
+      "minimum": 1114.290933446995,
+      "maximum": 1121.244520147171
+    },
+    "decode_tok_s": {
+      "median": 35.34491506388878,
+      "minimum": 33.454308429298635,
+      "maximum": 35.37254132311561
+    },
+    "peak_rss_bytes": {
+      "median": 5821562880,
+      "minimum": 5820825600,
+      "maximum": 5823741952
+    },
+    "peak_phys_footprint_bytes": {
+      "median": 786846568,
+      "minimum": 785372032,
+      "maximum": 787026816
+    },
+    "ttft_compute_ms": {
+      "median": 327.229,
+      "minimum": 326.423,
+      "maximum": 328.46
+    }
+  },
+  "limitations": [
+    "RSS does not establish full unified memory footprint.",
+    "Shared-machine contention was not inspected per restart instructions."
+  ]
+}

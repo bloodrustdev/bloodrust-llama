@@ -50,20 +50,20 @@ pub fn quantize_block_q8_k(slice: &[f32], block: &mut BlockQ8_K) {
 
 pub(crate) fn unpack_q4_k_scale_bytes(scales: &[u8; 12]) -> ([u8; 8], [u8; 8]) {
     let mut utmp = [0_u32; 4];
-    utmp[0..3]
-        .copy_from_slice(unsafe { core::slice::from_raw_parts(scales.as_ptr() as *const u32, 3) });
+    for (word, bytes) in utmp[..3].iter_mut().zip(scales.chunks_exact(4)) {
+        *word = u32::from_le_bytes(bytes.try_into().unwrap());
+    }
     utmp[3] = ((utmp[2] >> 4) & KMASK2) | (((utmp[1] >> 6) & KMASK3) << 4);
     let uaux = utmp[1] & KMASK1;
     utmp[1] = (utmp[2] & KMASK2) | (((utmp[0] >> 6) & KMASK3) << 4);
     utmp[2] = uaux;
     utmp[0] &= KMASK1;
-    // SAFETY: ggml aliases `scales` at `&utmp[0]` and `mins` at `&utmp[2]` (8 bytes each).
-    let sc_ptr = utmp.as_ptr() as *const u8;
-    let mn_ptr = utmp[2..].as_ptr() as *const u8;
     let mut scales_out = [0_u8; 8];
     let mut mins_out = [0_u8; 8];
-    scales_out.copy_from_slice(unsafe { core::slice::from_raw_parts(sc_ptr, 8) });
-    mins_out.copy_from_slice(unsafe { core::slice::from_raw_parts(mn_ptr, 8) });
+    scales_out[..4].copy_from_slice(&utmp[0].to_le_bytes());
+    scales_out[4..].copy_from_slice(&utmp[1].to_le_bytes());
+    mins_out[..4].copy_from_slice(&utmp[2].to_le_bytes());
+    mins_out[4..].copy_from_slice(&utmp[3].to_le_bytes());
     (scales_out, mins_out)
 }
 

@@ -57,6 +57,30 @@ fn build_fixture(
     embed_ty: GgmlType,
     spm_bytes: bool,
 ) -> Vec<u8> {
+    build_fixture_scaled(arch, qwen3, weight_ty, norm_ty, embed_ty, spm_bytes, 0.001)
+}
+
+pub fn qwen3_bounded_f32_fixture() -> Vec<u8> {
+    build_fixture_scaled(
+        "qwen3",
+        true,
+        GgmlType::F32,
+        GgmlType::F32,
+        GgmlType::F32,
+        false,
+        1e-10,
+    )
+}
+
+fn build_fixture_scaled(
+    arch: &str,
+    qwen3: bool,
+    weight_ty: GgmlType,
+    norm_ty: GgmlType,
+    embed_ty: GgmlType,
+    spm_bytes: bool,
+    scale: f32,
+) -> Vec<u8> {
     let mut token_strings = vec![
         "<unk>".to_string(),
         "<s>".to_string(),
@@ -133,7 +157,7 @@ fn build_fixture(
     let mut rng = 0xDEADBEEF_u64;
     let mut next_f32 = || {
         rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
-        ((rng >> 32) as i32 as f32) * 0.001
+        ((rng >> 32) as i32 as f32) * scale
     };
 
     b = b.tensor(tensor_spec(

@@ -1,6 +1,7 @@
 //! Runtime SIMD dispatch.
 
 use crate::blocks::{BlockQ4_0, BlockQ4_K, BlockQ6_K, BlockQ8_0, BlockQ8_K};
+#[cfg(not(target_arch = "aarch64"))]
 use crate::dequant::vec_dot_f32 as vec_dot_f32_scalar;
 use crate::scalar;
 
@@ -18,6 +19,7 @@ fn cached_flag(slot: &std::sync::atomic::AtomicU8, detect: fn() -> bool) -> bool
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 #[inline]
 fn x86_simd_ready() -> bool {
     #[cfg(target_arch = "x86_64")]
@@ -36,6 +38,7 @@ fn x86_simd_ready() -> bool {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 #[inline]
 fn x86_vnni_ready() -> bool {
     #[cfg(target_arch = "x86_64")]
@@ -70,8 +73,9 @@ pub fn vec_dot_f32(a: &[f32], b: &[f32]) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
         // SAFETY: NEON is mandatory on AArch64 for this engine target.
-        return unsafe { crate::simd::neon::vec_dot_f32(a, b) };
+        unsafe { crate::simd::neon::vec_dot_f32(a, b) }
     }
+    #[cfg(not(target_arch = "aarch64"))]
     vec_dot_f32_scalar(a, b)
 }
 
@@ -89,8 +93,9 @@ pub fn vec_dot_q4_0_q8_0(a: &BlockQ4_0, b: &BlockQ8_0) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
         // SAFETY: NEON is mandatory on AArch64 for this engine target.
-        return unsafe { crate::simd::neon::vec_dot_q4_0_q8_0(a, b) };
+        unsafe { crate::simd::neon::vec_dot_q4_0_q8_0(a, b) }
     }
+    #[cfg(not(target_arch = "aarch64"))]
     scalar::vec_dot_q4_0_q8_0(a, b)
 }
 
@@ -153,8 +158,9 @@ pub fn vec_dot_q4_0_f32(b: &BlockQ4_0, x: &[f32]) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
         // SAFETY: NEON is mandatory on AArch64 for this engine target.
-        return unsafe { crate::simd::neon::vec_dot_q4_0_f32(b, x) };
+        unsafe { crate::simd::neon::vec_dot_q4_0_f32(b, x) }
     }
+    #[cfg(not(target_arch = "aarch64"))]
     scalar::vec_dot_q4_0_f32(b, x)
 }
 
@@ -167,8 +173,9 @@ pub fn vec_dot_q8_0_f32(b: &BlockQ8_0, x: &[f32]) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
         // SAFETY: NEON is mandatory on AArch64 for this engine target.
-        return unsafe { crate::simd::neon::vec_dot_q8_0_f32(b, x) };
+        unsafe { crate::simd::neon::vec_dot_q8_0_f32(b, x) }
     }
+    #[cfg(not(target_arch = "aarch64"))]
     scalar::vec_dot_q8_0_f32(b, x)
 }
 

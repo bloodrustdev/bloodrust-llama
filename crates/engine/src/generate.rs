@@ -5,6 +5,7 @@ use crate::sampler::{Sampler, SamplerConfig};
 
 #[derive(Clone, Debug, Default)]
 pub struct GenerationStats {
+    pub time_to_first_token_ms: f64,
     pub prefill_tokens: usize,
     pub decode_tokens: usize,
     pub prefill_tok_s: f64,
@@ -52,11 +53,15 @@ impl InferenceEngine<'_> {
         }
         let prefill_dt = t0.elapsed();
 
+        let mut first_token_ms = 0.0;
         let mut decoded = 0usize;
         let t1 = Instant::now();
         while decoded < gen.max_tokens {
             let logits = last_logits.expect("prefill produced logits");
             let next = sampler.sample(logits, &history);
+            if decoded == 0 {
+                first_token_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            }
             tokens.push(next);
             on_token(next);
             history.push(next);
@@ -68,16 +73,20 @@ impl InferenceEngine<'_> {
                 }
             }
 
+            if decoded == gen.max_tokens {
+                break;
+            }
             last_logits = Some(self.forward_token(next, pos).expect("decode forward"));
             pos += 1;
         }
         let decode_dt = t1.elapsed();
 
         let stats = GenerationStats {
+            time_to_first_token_ms: first_token_ms,
             prefill_tokens: prefill_n,
             decode_tokens: decoded,
             prefill_tok_s: rate(prefill_n, prefill_dt),
-            decode_tok_s: rate(decoded, decode_dt),
+            decode_tok_s: rate(decoded.saturating_sub(1), decode_dt),
         };
         GenerationOutcome { tokens, stats }
     }

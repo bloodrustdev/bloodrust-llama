@@ -171,7 +171,7 @@ fn read_cstr(data: &[u8], off: usize) -> Option<&str> {
 
 fn verify_mach_o(path: &str, data: &[u8], le: bool) -> BinaryHonestyReport {
     let mut notes = Vec::new();
-    let flags = read_u32(data, 0x1c, le).unwrap_or(0);
+    let flags = read_u32(data, 0x18, le).unwrap_or(0);
     let pie = flags & MH_PIE != 0;
     if !pie {
         notes.push("Mach-O MH_PIE flag not set".into());
@@ -249,7 +249,14 @@ mod tests {
     fn honesty_on_current_test_binary() {
         let exe = std::env::current_exe().expect("exe");
         let report = verify_binary_honesty(&exe);
-        assert_eq!(report.format, "elf");
+        assert_eq!(
+            report.format,
+            if cfg!(target_os = "macos") {
+                "mach-o"
+            } else {
+                "elf"
+            }
+        );
         assert!(
             report.pie,
             "test binaries should be PIE: {:?}",
@@ -261,6 +268,35 @@ mod tests {
             report.notes
         );
         assert!(report.ok);
+    }
+
+    #[test]
+    fn mach_o_flags_use_header_flags_not_reserved_word() {
+        for le in [true, false] {
+            let mut data = vec![0_u8; 32 + 152];
+            let put = |data: &mut [u8], off: usize, value: u32| {
+                data[off..off + 4].copy_from_slice(&if le {
+                    value.to_le_bytes()
+                } else {
+                    value.to_be_bytes()
+                });
+            };
+            put(&mut data, 0, MH_MAGIC_64);
+            put(&mut data, 0x18, MH_PIE);
+            put(&mut data, 0x10, 1);
+            put(&mut data, 0x14, 152);
+            put(&mut data, 32, 0x19);
+            put(&mut data, 36, 152);
+            put(&mut data, 32 + 64, 1);
+            data[104..114].copy_from_slice(b"__eh_frame");
+            data[120..126].copy_from_slice(b"__TEXT");
+            assert!(verify_mach_o("fixture", &data, le).ok);
+            put(&mut data, 0x18, 0);
+            put(&mut data, 0x1c, MH_PIE);
+            assert!(!verify_mach_o("fixture", &data, le).pie);
+            data[104..120].fill(0);
+            assert!(!verify_mach_o("fixture", &data, le).unwind_tables);
+        }
     }
 
     #[test]

@@ -25,3 +25,6 @@ pub use weights::{LayerWeights, ModelWeights, WeightMatrix};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(target_os = "macos")]
+mod metal;

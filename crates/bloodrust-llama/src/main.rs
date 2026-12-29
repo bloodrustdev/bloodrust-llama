@@ -23,6 +23,11 @@ COMMANDS:
     bench [OPTIONS]       Run benchmark and parity receipt harness
     help                  Print this help
 
+RUN OPTIONS:
+    --metal              Use Metal transformer operations (macOS only)
+    --context-size <N>   Override KV context capacity
+    --token-ids          Print generated token IDs as a JSON array
+
 BENCH OPTIONS:
     --binary <PATH>       Executable to measure (default: release binary or current exe)
     --runs <N>            Timed iterations after warmup (default: 5)
@@ -338,11 +343,28 @@ fn cmd_run(args: &mut impl Iterator<Item = String>) -> ExitCode {
     let mut fp16_kv = false;
     let mut no_bos = false;
     let mut stats = false;
+    let mut context_size = None;
+    let mut metal = false;
+    let mut token_ids = false;
 
     let mut i = 0;
     while i < raw.len() {
         let flag = raw[i].as_str();
-        if flag == "-p" || flag == "--prompt" {
+        if flag == "--context-size" {
+            i += 1;
+            context_size = raw
+                .get(i)
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|&v| v > 0);
+            if context_size.is_none() {
+                eprintln!("run: --context-size requires a positive integer");
+                return ExitCode::from(2);
+            }
+        } else if flag == "--metal" {
+            metal = true;
+        } else if flag == "--token-ids" {
+            token_ids = true;
+        } else if flag == "-p" || flag == "--prompt" {
             i += 1;
             if let Some(v) = raw.get(i) {
                 prompt.clone_from(v);
@@ -425,6 +447,9 @@ fn cmd_run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         fp16_kv,
         no_bos,
         stats,
+        metal,
+        token_ids,
+        context_size,
     };
     match run::run(std::path::Path::new(&path), &opts) {
         Ok(()) => ExitCode::SUCCESS,
