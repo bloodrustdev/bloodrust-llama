@@ -16,12 +16,15 @@ def main():
     p.add_argument('--output', required=True)
     p.add_argument('--runs', type=int, default=3)
     p.add_argument('--tokens', type=int, default=32)
+    p.add_argument('--prompt-repeats', type=int, default=24)
     args = p.parse_args()
+    if args.prompt_repeats < 1:
+        p.error('prompt repeats must be positive')
     if args.runs < 3:
         p.error('at least three measured runs required')
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
-    prompt = 'The garden contains apple trees, a stone wall, and a small pond. ' * 24 + 'Summarise the garden.'
+    prompt = 'The garden contains apple trees, a stone wall, and a small pond. ' * args.prompt_repeats + 'Summarise the garden.'
     commands = {
         'bloodrust': [args.binary, 'run', args.model, '--metal', '--context-size', '2048',
                       '--prompt', prompt, '--max-tokens', str(args.tokens), '--temp', '0', '--stats'],

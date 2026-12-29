@@ -78,5 +78,20 @@ The full-logit diagnostic is independent of the token harness. Build
 `cargo build --release -p engine --example metal_logits` and compile
 `scripts/oracle_logits.cpp` against the installed llama.cpp headers and libraries.
 Both probes take `MODEL OUTPUT TOKEN_ID...` and emit little-endian f32 vectors.
+The oracle additionally accepts `--microbatch 2 --no-flash` before the token IDs
+for the precision-matched diagnostic; its KV type is f32.
 Use `scripts/compare_logits.py ACTUAL EXPECTED --tolerance 0.05`. A mismatch
 returns a nonzero exit status and reports its index and values.
+
+
+## Release gate status
+
+The committed 8B token receipt passes 96 generated IDs across three prompts, but
+its full-logit diagnostic fails the declared 0.05 absolute tolerance. The 30B
+MoE token receipt passes both short prompts and diverges on the 375-token prompt
+at generated index 7: oracle ID 279, backend ID 1077. These are separate failures
+from the measured performance gap. With the oracle set to f32 KV, batch/microbatch 2 and flash attention off, all
+30B prompt outputs match. Both models' five-token full-logit diagnostics pass
+with microbatch 2, at maximum errors below 0.000011. These configured passes do
+not erase the default-configuration failures. The pull request remains a partial
+draft because performance and full footprint accounting are incomplete.

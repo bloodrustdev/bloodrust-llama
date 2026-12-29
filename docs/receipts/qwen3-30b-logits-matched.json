@@ -1,0 +1,24 @@
+{
+  "passed": true,
+  "tolerance": 0.05,
+  "count": 151936,
+  "max_absolute_error": 8.58306884765625e-06,
+  "rms_error": 1.9512337088241897e-06,
+  "worst_index": 20018,
+  "actual": 4.967982769012451,
+  "expected": 4.967991352081299,
+  "prompt_ids": [
+    785,
+    6722,
+    315,
+    9625,
+    374
+  ],
+  "oracle_gpu_layers": 99,
+  "oracle_kv": "f32",
+  "context": 2048,
+  "batch": 512,
+  "ubatch": 2,
+  "flash_attention": "disabled",
+  "diagnostic_only": true
+}

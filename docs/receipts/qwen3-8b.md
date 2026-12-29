@@ -90,3 +90,10 @@ conversion to float, and Q6_K subtracts a separately rounded zero point. Larger
 batched matrix kernels also use half intermediates. Our GEMV dequantizes into
 f32. These are candidate contributors, not a demonstrated root cause of the
 measured error; no tolerance was relaxed and no passing logit claim is made.
+
+
+A subsequent precision-matched diagnostic uses oracle batch 512, microbatch 2,
+f32 KV and flash attention disabled. On the same five-token prompt, all 151936
+logits pass the unchanged 0.05 tolerance: maximum error 0.0000104904 and RMS
+0.00000231201. See `qwen3-8b-logits-matched.json`. The default-microbatch failures
+remain recorded; this is a configuration-specific pass.

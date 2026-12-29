@@ -29,7 +29,19 @@ def main():
     p.add_argument('--output', required=True)
     p.add_argument('--tokens', type=int, default=32)
     p.add_argument('--prompt-index', type=int, choices=range(3))
+    p.add_argument('--oracle-batch-size', type=int)
+    p.add_argument('--oracle-f32-kv', action='store_true')
+    p.add_argument('--oracle-no-flash', action='store_true')
     args = p.parse_args()
+    if args.oracle_batch_size is not None and args.oracle_batch_size < 2:
+        p.error('oracle batch size must be at least two')
+    oracle_settings = []
+    if args.oracle_batch_size is not None:
+        oracle_settings += ['-b', str(args.oracle_batch_size), '-ub', str(args.oracle_batch_size)]
+    if args.oracle_f32_kv:
+        oracle_settings += ['-ctk', 'f32', '-ctv', 'f32']
+    if args.oracle_no_flash:
+        oracle_settings += ['-fa', 'off']
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     prompts = ['The capital of France is', 'Explain why the sky appears blue.',
@@ -42,6 +54,7 @@ def main():
                   '-ngl', '99', '--temp', '0', '--repeat-penalty', '1', '-st',
                   '--simple-io', '--reasoning', 'off', '--chat-template',
                   "{{ messages[-1]['content'] }}", '-v']
+        common += oracle_settings
         started = time.monotonic()
         (out / f'{i}-oracle.started').write_text(str(started))
         reference = subprocess.run([args.oracle, *common], input='', text=True, capture_output=True, timeout=1800)
@@ -73,7 +86,7 @@ def main():
         mismatch = next((j for j, pair in enumerate(zip(expected, actual)) if pair[0] != pair[1]), None)
         if len(expected) != len(actual) and mismatch is None:
             mismatch = min(len(expected), len(actual))
-        results.append(dict(prompt=prompt, prompt_ids=expected_prompt, expected=expected, actual=actual, mismatch=mismatch))
+        results.append(dict(oracle_settings=oracle_settings, prompt=prompt, prompt_ids=expected_prompt, expected=expected, actual=actual, mismatch=mismatch))
         (out / 'parity.json').write_text(json.dumps(results, indent=2))
     if any(r['mismatch'] is not None for r in results):
         raise SystemExit('token parity failed; see parity.json')

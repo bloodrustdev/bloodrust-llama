@@ -6,7 +6,7 @@ https://bloodrust.dev
 
 ## Status
 
-Phase 1 scaffold. `bench` runs the honest 3-number receipt harness, binary honesty checks, and golden or llama.cpp parity. The `info`, `tokenize` and `generate` subcommands remain stubs. No GGUF inference path is implemented yet, and no end-to-end model performance claim is made.
+`run` performs GGUF inference, with CPU execution by default. On macOS, `--metal` selects the experimental dense Qwen3 and Qwen3 MoE backend with embedded shaders. The Metal release gate is incomplete: oracle parity and performance limitations are recorded in the [Metal documentation](docs/metal.md) and its measured receipts. The `bench --parity-only` harness is not a substitute for the real-model token suite.
 
 ## What it is
 

@@ -19,10 +19,26 @@ int main(int argc, char **argv) {
     cp.n_ubatch = 512;
     cp.type_k = GGML_TYPE_F32;
     cp.type_v = GGML_TYPE_F32;
+    int token_start = 3;
+    while (token_start < argc) {
+        std::string option = argv[token_start];
+        if (option == "--microbatch" && token_start + 1 < argc) {
+            int n = std::stoi(argv[token_start + 1]);
+            if (n < 1 || n > 512) return 2;
+            cp.n_ubatch = static_cast<uint32_t>(n);
+            token_start += 2;
+        } else if (option == "--no-flash") {
+            cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+            ++token_start;
+        } else {
+            break;
+        }
+    }
+    if (token_start == argc) return 2;
     auto *ctx = llama_init_from_model(model, cp);
     if (!ctx) { llama_model_free(model); return 4; }
     std::vector<llama_token> ids;
-    for (int i = 3; i < argc; ++i) ids.push_back(std::stoi(argv[i]));
+    for (int i = token_start; i < argc; ++i) ids.push_back(std::stoi(argv[i]));
     auto batch = llama_batch_get_one(ids.data(), static_cast<int32_t>(ids.size()));
     if (llama_decode(ctx, batch) != 0) return 5;
     auto *logits = llama_get_logits_ith(ctx, -1);
